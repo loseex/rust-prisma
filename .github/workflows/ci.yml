@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Rust checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test --locked --workspace --all-targets
+
+      - name: Check generated client example
+        run: cargo check --locked --example generated_client
+
+      - name: Validate example schema
+        run: cargo run --locked -p rustprisma-cli -- validate --schema examples/schema.prisma
+
+      - name: Verify generated example is up to date
+        run: |
+          output="$RUNNER_TEMP/rustprisma-generated"
+          cargo run --locked -p rustprisma-cli -- generate --schema examples/schema.prisma --output "$output"
+          diff -ru examples/generated "$output"
+
+      - name: Build documentation
+        run: cargo doc --locked --workspace --no-deps
