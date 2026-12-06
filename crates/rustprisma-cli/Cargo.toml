@@ -1,0 +1,13 @@
+[package]
+name = "rustprisma-cli"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+
+[[bin]]
+name = "rustprisma"
+path = "src/main.rs"
+doc = false
+
+[dependencies]
+rust-prisma = { path = "../.." }
