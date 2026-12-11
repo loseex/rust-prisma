@@ -1,5 +1,8 @@
 [package]
 name = "rust-prisma"
+description = "rust-prisma is a schema-first Rust ORM with a Prisma-inspired DSL. The current MVP provides a PostgreSQL client, schema validation, deterministic Rust generation, and a typed async CRUD/query API."
+repository = "https://github.com/loseex/rust-prisma"
+license = "MIT"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
