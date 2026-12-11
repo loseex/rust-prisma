@@ -7,4 +7,4 @@ edition = "2024"
 rust-version = "1.85"
 
 [dependencies]
-rustprisma-schema = { path = "../rustprisma-schema" }
+rustprisma-schema = { version = "0.1.0", path = "../rustprisma-schema" }
