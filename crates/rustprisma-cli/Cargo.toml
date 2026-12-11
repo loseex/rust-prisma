@@ -12,4 +12,4 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
-rust-prisma = { path = "../.." }
+rust-prisma = { version = "0.1.0", path = "../.." }
