@@ -1,5 +1,7 @@
 [package]
 name = "rustprisma-cli"
+description = "Command-line interface for RustPrisma, providing schema validation and deterministic Rust code generation from Prisma-inspired schema files."
+license = "MIT"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"

@@ -1,5 +1,7 @@
 [package]
 name = "rustprisma-schema"
+description = "Prisma-inspired schema parser and validator for RustPrisma, providing lexical analysis, parsing, AST representation, and detailed validation diagnostics."
+license = "MIT"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
