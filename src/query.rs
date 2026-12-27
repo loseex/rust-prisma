@@ -209,6 +209,8 @@ pub struct ModelClient<'a, T> {
 
 pub struct NoInclude;
 
+type RelationLoadFuture<'a, T> = Pin<Box<dyn Future<Output = Result<Vec<T>>> + Send + 'a>>;
+
 pub trait RelationInclude<T>: Send + Sync {
     type Output: Send;
 
@@ -216,7 +218,7 @@ pub trait RelationInclude<T>: Send + Sync {
         &'a self,
         client: &'a Client,
         records: Vec<T>,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<Self::Output>>> + Send + 'a>>;
+    ) -> RelationLoadFuture<'a, Self::Output>;
 }
 
 impl<T: Send + 'static> RelationInclude<T> for NoInclude {
@@ -226,7 +228,7 @@ impl<T: Send + 'static> RelationInclude<T> for NoInclude {
         &'a self,
         _client: &'a Client,
         records: Vec<T>,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<Self::Output>>> + Send + 'a>> {
+    ) -> RelationLoadFuture<'a, Self::Output> {
         Box::pin(async move { Ok(records) })
     }
 }
