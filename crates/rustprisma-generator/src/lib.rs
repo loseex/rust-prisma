@@ -501,6 +501,7 @@ fn value_kind_expression(field: &Field, schema: &Schema) -> Option<String> {
         "Boolean" => "Boolean".to_owned(),
         "String" => "String".to_owned(),
         "DateTime" => "DateTime".to_owned(),
+        "LocalDateTime" => "LocalDateTime".to_owned(),
         "Json" => "Json".to_owned(),
         "Bytes" => "Bytes".to_owned(),
         other
@@ -755,6 +756,7 @@ fn rust_type(field: &Field, schema: &Schema) -> Option<String> {
         "Boolean" => "bool".to_owned(),
         "String" => "String".to_owned(),
         "DateTime" => "::chrono::DateTime<::chrono::Utc>".to_owned(),
+        "LocalDateTime" => "::chrono::NaiveDateTime".to_owned(),
         "Json" => "::serde_json::Value".to_owned(),
         "Bytes" => "Vec<u8>".to_owned(),
         other
@@ -947,6 +949,7 @@ model type {
   id Int @id @default(autoincrement())
   match String @unique @map("match_value")
   createdAt DateTime @default(now())
+  localCreatedAt LocalDateTime?
 }
 "#;
 
@@ -1038,6 +1041,10 @@ model Membership {
             )
         );
         assert!(model.contains("pub created_at: ::chrono::DateTime<::chrono::Utc>"));
+        assert!(model.contains("pub local_created_at: Option<::chrono::NaiveDateTime>"));
+        assert!(model.contains(
+            "::rustprisma::Field<::chrono::NaiveDateTime> = ::rustprisma::Field::new(\"localCreatedAt\")"
+        ));
         let create = model
             .split("pub struct TypeCreate")
             .nth(1)
@@ -1045,7 +1052,7 @@ model Membership {
             .split("impl TypeCreate")
             .next()
             .unwrap();
-        assert!(!create.contains("created_at"));
+        assert!(!create.contains("pub created_at:"));
     }
 
     #[test]

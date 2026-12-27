@@ -19,7 +19,7 @@ pub use rustprisma_generator::{
     plan_migration,
 };
 pub use rustprisma_schema::{
-    Diagnostic, Schema, Value as SchemaValue, parse, parse_and_validate, validate,
+    Diagnostic, NamedBlock, Schema, Value as SchemaValue, parse, parse_and_validate, validate,
 };
 pub use serde_json;
 pub use sqlx;

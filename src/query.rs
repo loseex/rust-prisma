@@ -1138,6 +1138,7 @@ async fn fetch_value(
         ValueKind::Boolean => fetch_typed!(bool, Value::Boolean),
         ValueKind::String => fetch_typed!(String, Value::String),
         ValueKind::DateTime => fetch_typed!(chrono::DateTime<chrono::Utc>, Value::DateTime),
+        ValueKind::LocalDateTime => fetch_typed!(chrono::NaiveDateTime, Value::LocalDateTime),
         ValueKind::Json => fetch_typed!(serde_json::Value, Value::Json),
         ValueKind::Bytes => fetch_typed!(Vec<u8>, Value::Bytes),
         ValueKind::Enum(type_name) => {
@@ -1490,6 +1491,7 @@ fn bind_command<'query>(
         Value::Null(ValueKind::DateTime) => {
             query.bind(Option::<chrono::DateTime<chrono::Utc>>::None)
         }
+        Value::Null(ValueKind::LocalDateTime) => query.bind(Option::<chrono::NaiveDateTime>::None),
         Value::Null(ValueKind::Json) => query.bind(Option::<serde_json::Value>::None),
         Value::Null(ValueKind::Bytes) => query.bind(Option::<Vec<u8>>::None),
         Value::Int(value) => query.bind(value),
@@ -1499,6 +1501,7 @@ fn bind_command<'query>(
         Value::Boolean(value) => query.bind(value),
         Value::String(value) => query.bind(value),
         Value::DateTime(value) => query.bind(value),
+        Value::LocalDateTime(value) => query.bind(value),
         Value::Json(value) => query.bind(value),
         Value::Bytes(value) => query.bind(value),
         Value::Enum { value, .. } => query.bind(value),
@@ -1532,6 +1535,7 @@ fn bind_query_as<'query, T>(
         Value::Null(ValueKind::DateTime) => {
             query.bind(Option::<chrono::DateTime<chrono::Utc>>::None)
         }
+        Value::Null(ValueKind::LocalDateTime) => query.bind(Option::<chrono::NaiveDateTime>::None),
         Value::Null(ValueKind::Json) => query.bind(Option::<serde_json::Value>::None),
         Value::Null(ValueKind::Bytes) => query.bind(Option::<Vec<u8>>::None),
         Value::Int(value) => query.bind(value),
@@ -1541,6 +1545,7 @@ fn bind_query_as<'query, T>(
         Value::Boolean(value) => query.bind(value),
         Value::String(value) => query.bind(value),
         Value::DateTime(value) => query.bind(value),
+        Value::LocalDateTime(value) => query.bind(value),
         Value::Json(value) => query.bind(value),
         Value::Bytes(value) => query.bind(value),
         Value::Enum { value, .. } => query.bind(value),
@@ -1596,6 +1601,19 @@ mod tests {
         writer.filter(&filter.0);
 
         assert_eq!(writer.sql, "\"name\"\" OR TRUE --\" = $1");
+    }
+
+    #[test]
+    fn local_datetime_filters_bind_naive_datetime_values() {
+        let value = chrono::NaiveDate::from_ymd_opt(2025, 1, 2)
+            .unwrap()
+            .and_hms_opt(3, 4, 5)
+            .unwrap();
+        let filter = Field::<chrono::NaiveDateTime>::new("created_at").eq(value);
+        let mut writer = SqlWriter::default();
+        writer.filter(&filter.0);
+
+        assert_eq!(writer.values, vec![Value::LocalDateTime(value)]);
     }
 
     #[test]
