@@ -56,12 +56,15 @@ pub fn generate(
 
 fn generate_enum(enumeration: &Enum) -> String {
     let mut source = format!(
-        "#[derive(Clone, Debug, PartialEq, Eq, ::sqlx::Type)]\n#[sqlx(type_name = \"{}\", rename_all = \"snake_case\")]\npub enum {} {{\n",
+        "#[derive(Clone, Debug, PartialEq, Eq, ::sqlx::Type)]\n#[sqlx(type_name = \"{}\")]\npub enum {} {{\n",
         enumeration.name,
         pascal_case(&enumeration.name)
     );
     for value in &enumeration.values {
-        source.push_str(&format!("    {},\n", pascal_case(value)));
+        source.push_str(&format!(
+            "    #[sqlx(rename = {value:?})]\n    {},\n",
+            pascal_case(value)
+        ));
     }
     source.push_str("}\n\n");
     source.push_str(&format!(
@@ -73,7 +76,7 @@ fn generate_enum(enumeration: &Enum) -> String {
         source.push_str(&format!(
             "            Self::{} => {:?},\n",
             pascal_case(value),
-            snake_case(value)
+            value
         ));
     }
     source.push_str(&format!(
@@ -911,6 +914,21 @@ model type {
 }
 "#;
 
+    const ENUM_SCHEMA: &str = r#"
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+enum Role {
+  USER
+  ADMIN
+}
+model Account {
+  id Int @id
+  role Role
+}
+"#;
+
     const RELATION_SCHEMA: &str = r#"
 datasource db {
   provider = "postgresql"
@@ -992,6 +1010,20 @@ model Membership {
             .next()
             .unwrap();
         assert!(!create.contains("created_at"));
+    }
+
+    #[test]
+    fn generated_enums_preserve_postgres_labels_from_the_schema() {
+        let schema = parse_and_validate(ENUM_SCHEMA, "schema.prisma").unwrap();
+        let files = generate(&schema, "schema.prisma").unwrap();
+        let role = &files["role.rs"];
+
+        assert!(role.contains("#[sqlx(type_name = \"Role\")]"));
+        assert!(role.contains("#[sqlx(rename = \"USER\")]\n    User,"));
+        assert!(role.contains("Self::User => \"USER\""));
+        assert!(role.contains("#[sqlx(rename = \"ADMIN\")]\n    Admin,"));
+        assert!(role.contains("Self::Admin => \"ADMIN\""));
+        assert!(!role.contains("rename_all = \"snake_case\""));
     }
 
     #[test]
