@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rustprisma_schema::{Attribute, Diagnostic, Enum, Field, Model, Schema, Span, Value, validate};
 
@@ -114,6 +114,19 @@ fn generate_model(model: &Model, schema: &Schema) -> String {
             ));
         }
     }
+    let relation_types = model
+        .fields
+        .iter()
+        .filter(|field| is_relation(field, schema))
+        .map(|field| field.field_type.as_str())
+        .collect::<BTreeSet<_>>();
+    for relation_type in relation_types {
+        source.push_str(&format!(
+            "    use super::super::{}::{};\n",
+            snake_case(relation_type),
+            pascal_case(relation_type)
+        ));
+    }
     source.push_str(&format!(
         "    #[derive(Clone, Debug, ::sqlx::FromRow)]\n    pub struct {model_type} {{\n"
     ));
@@ -166,9 +179,10 @@ fn generate_model(model: &Model, schema: &Schema) -> String {
             source.push_str("    }\n");
         }
     }
+    source.push_str(&generate_include_types(model, schema, &model_type));
     source.push_str("}\n\npub use model::{");
     source.push_str(&format!(
-        "{model_type}, {model_type}Create, {model_type}Update, {model_type}Client"
+        "{model_type}, {model_type}Create, {model_type}Update, {model_type}Client, {model_type}Include, {model_type}WithRelations"
     ));
     source.push_str("};\n");
     source
@@ -238,6 +252,226 @@ fn generate_update_type(fields: &[&Field], schema: &Schema, model_type: &str) ->
     }
     source.push_str("        fields\n    }\n}\n\n");
     source
+}
+
+fn generate_include_types(model: &Model, schema: &Schema, model_type: &str) -> String {
+    let relations = model
+        .fields
+        .iter()
+        .filter(|field| is_relation(field, schema))
+        .collect::<Vec<_>>();
+    let mut source =
+        format!("    #[derive(Clone, Debug, Default)]\n    pub struct {model_type}Include {{\n");
+    for relation in &relations {
+        source.push_str(&format!(
+            "        include_{}: bool,\n",
+            rust_identifier(&snake_case(&relation.name))
+        ));
+    }
+    source.push_str("    }\n\n");
+    source.push_str(&format!(
+        "    impl {model_type}Include {{\n        pub fn new() -> Self {{ Self::default() }}\n"
+    ));
+    for relation in &relations {
+        let name = rust_identifier(&snake_case(&relation.name));
+        source.push_str(&format!(
+            "        pub fn {name}(mut self) -> Self {{ self.include_{name} = true; self }}\n"
+        ));
+    }
+    source.push_str("    }\n\n");
+    source.push_str(&format!(
+        "    #[derive(Clone, Debug)]\n    pub struct {model_type}WithRelations {{\n        pub {}: {model_type},\n",
+        rust_identifier(&snake_case(&model.name))
+    ));
+    for relation in &relations {
+        let target_type = pascal_case(&relation.field_type);
+        let rust_name = rust_identifier(&snake_case(&relation.name));
+        if relation.list {
+            source.push_str(&format!("        pub {rust_name}: Vec<{target_type}>,\n"));
+        } else {
+            source.push_str(&format!(
+                "        pub {rust_name}: Option<{target_type}>,\n"
+            ));
+        }
+    }
+    source.push_str("    }\n\n");
+    source.push_str(&format!(
+        "    impl ::rustprisma::RelationInclude<{model_type}> for {model_type}Include {{\n        type Output = {model_type}WithRelations;\n\n        fn load<'a>(\n            &'a self,\n            client: &'a ::rustprisma::Client,\n            records: Vec<{model_type}>,\n        ) -> ::std::pin::Pin<Box<dyn ::std::future::Future<Output = ::rustprisma::Result<Vec<Self::Output>>> + Send + 'a>> {{\n            Box::pin(async move {{\n                let mut included = records.iter().cloned().map(|record| {model_type}WithRelations {{\n                    {}: record,\n",
+        rust_identifier(&snake_case(&model.name))
+    ));
+    for relation in &relations {
+        let rust_name = rust_identifier(&snake_case(&relation.name));
+        source.push_str(&format!(
+            "                    {rust_name}: {},\n",
+            if relation.list { "Vec::new()" } else { "None" }
+        ));
+    }
+    source.push_str("                }).collect::<Vec<_>>();\n");
+    for relation in &relations {
+        if let Some(loader) = generate_relation_loader(model, relation, schema) {
+            source.push_str(&loader);
+        }
+    }
+    source.push_str("                Ok(included)\n            })\n        }\n    }\n");
+    source
+}
+
+fn generate_relation_loader(model: &Model, field: &Field, schema: &Schema) -> Option<String> {
+    let target = schema
+        .models
+        .iter()
+        .find(|candidate| candidate.name == field.field_type)?;
+    let current_attribute = relation_attribute(field);
+    let current_name = current_attribute.and_then(|attribute| relation_name(attribute));
+    let inverse = target.fields.iter().find(|candidate| {
+        candidate.field_type == model.name
+            && (target.name != model.name || candidate.name != field.name)
+            && relation_attribute(candidate).and_then(relation_name) == current_name
+    })?;
+    let inverse_attribute = relation_attribute(inverse);
+    let (owning_model, owning_attribute, owner_is_current) = if let Some(attribute) =
+        current_attribute.filter(|attribute| relation_list_argument(attribute, "fields").is_some())
+    {
+        (model, attribute, true)
+    } else {
+        let attribute = inverse_attribute
+            .filter(|attribute| relation_list_argument(attribute, "fields").is_some())?;
+        (target, attribute, false)
+    };
+    let local_name = relation_list_argument(owning_attribute, "fields")?
+        .into_iter()
+        .next()?;
+    let referenced_name = relation_list_argument(owning_attribute, "references")?
+        .into_iter()
+        .next()?;
+    let local_field = owning_model
+        .fields
+        .iter()
+        .find(|candidate| candidate.name == local_name)?;
+    let referenced_model = if owner_is_current { target } else { model };
+    let referenced_field = referenced_model
+        .fields
+        .iter()
+        .find(|candidate| candidate.name == referenced_name)?;
+    let target_module = snake_case(&target.name);
+    let target_type = pascal_case(&target.name);
+    let relation_name = rust_identifier(&snake_case(&field.name));
+    let include_name = format!("include_{relation_name}");
+    let table = map_value(&target.attributes, "@@map").unwrap_or_else(|| target.name.clone());
+    let columns = target
+        .fields
+        .iter()
+        .filter(|candidate| !is_relation(candidate, schema))
+        .map(|candidate| {
+            format!(
+                "{:?}",
+                map_value(&candidate.attributes, "map").unwrap_or_else(|| candidate.name.clone())
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let query_field = if owner_is_current {
+        referenced_field
+    } else {
+        local_field
+    };
+    let query_column = rust_identifier(&snake_case(&query_field.name));
+    let query_const = format!("super::super::{target_module}::{query_column}");
+    let parent_key = if owner_is_current {
+        local_field
+    } else {
+        referenced_field
+    };
+    let parent_key_name = rust_identifier(&snake_case(&parent_key.name));
+    let child_key = if owner_is_current {
+        referenced_field
+    } else {
+        local_field
+    };
+    let child_key_name = rust_identifier(&snake_case(&child_key.name));
+    let query_ids = if parent_key.optional {
+        format!(
+            "records.iter().filter_map(|record| record.{parent_key_name}.clone()).collect::<Vec<_>>()"
+        )
+    } else {
+        format!("records.iter().map(|record| record.{parent_key_name}.clone()).collect::<Vec<_>>()")
+    };
+    let matching = if owner_is_current && parent_key.optional {
+        format!(
+            "record.{parent_key_name}.as_ref().and_then(|key| related.iter().find(|item| &item.{child_key_name} == key).cloned())"
+        )
+    } else if !owner_is_current && child_key.optional {
+        format!(
+            "related.iter().find(|item| item.{child_key_name}.as_ref().is_some_and(|key| key == &record.{parent_key_name})).cloned()"
+        )
+    } else {
+        format!(
+            "related.iter().find(|item| item.{child_key_name} == record.{parent_key_name}).cloned()"
+        )
+    };
+    let match_statement = if field.list {
+        if owner_is_current {
+            format!(
+                "included[index].{relation_name} = related.iter().filter(|item| item.{child_key_name} == record.{parent_key_name}).cloned().collect();"
+            )
+        } else if child_key.optional {
+            format!(
+                "included[index].{relation_name} = related.iter().filter(|item| item.{child_key_name}.as_ref().is_some_and(|key| key == &record.{parent_key_name})).cloned().collect();"
+            )
+        } else {
+            format!(
+                "included[index].{relation_name} = related.iter().filter(|item| item.{child_key_name} == record.{parent_key_name}).cloned().collect();"
+            )
+        }
+    } else {
+        format!("included[index].{relation_name} = {matching};")
+    };
+    Some(format!(
+        "                if self.{include_name} {{\n                    let keys = {query_ids};\n                    if !keys.is_empty() {{\n                        let related = client.model::<super::super::{target_module}::{target_type}>({table:?}, &[{columns}]).find_many().filter({query_const}.in_values(keys)).exec().await?;\n                        for (index, record) in records.iter().enumerate() {{\n                            {match_statement}\n                        }}\n                    }}\n                }}\n"
+    ))
+}
+
+fn relation_attribute(field: &Field) -> Option<&Attribute> {
+    field
+        .attributes
+        .iter()
+        .find(|attribute| attribute.name == "relation")
+}
+
+fn relation_name(attribute: &Attribute) -> Option<&str> {
+    attribute
+        .arguments
+        .iter()
+        .find(|argument| argument.name.as_deref() == Some("name"))
+        .or_else(|| {
+            attribute
+                .arguments
+                .iter()
+                .find(|argument| argument.name.is_none())
+        })
+        .and_then(|argument| match &argument.value {
+            Value::String(value) | Value::Identifier(value) => Some(value.as_str()),
+            _ => None,
+        })
+}
+
+fn relation_list_argument<'a>(attribute: &'a Attribute, name: &str) -> Option<Vec<&'a str>> {
+    let value = attribute
+        .arguments
+        .iter()
+        .find(|argument| argument.name.as_deref() == Some(name))?;
+    match &value.value {
+        Value::List(values) => Some(
+            values
+                .iter()
+                .filter_map(|value| match value {
+                    Value::Identifier(value) => Some(value.as_str()),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        _ => None,
+    }
 }
 
 fn rust_type(field: &Field, schema: &Schema) -> Option<String> {
@@ -444,6 +678,63 @@ model type {
 }
 "#;
 
+    const RELATION_SCHEMA: &str = r#"
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+model User {
+  id Int @id
+  posts Post[]
+}
+model Post {
+  id Int @id
+  authorId Int
+  author User @relation(fields: [authorId], references: [id])
+}
+"#;
+
+    const NAMED_RELATION_SCHEMA: &str = r#"
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+model User {
+  id Int @id
+  sent Message[] @relation("Sent")
+  received Message[] @relation("Received")
+}
+model Message {
+  id Int @id
+  senderId Int
+  receiverId Int
+  sender User @relation("Sent", fields: [senderId], references: [id])
+  receiver User @relation("Received", fields: [receiverId], references: [id])
+}
+"#;
+
+    const JOIN_MODEL_SCHEMA: &str = r#"
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+model User {
+  id Int @id
+  memberships Membership[]
+}
+model Role {
+  id Int @id
+  memberships Membership[]
+}
+model Membership {
+  id Int @id
+  userId Int
+  roleId Int
+  user User @relation(fields: [userId], references: [id])
+  role Role @relation(fields: [roleId], references: [id])
+}
+"#;
+
     #[test]
     fn generation_is_deterministic_and_escapes_rust_keywords() {
         let schema = parse_and_validate(SCHEMA, "schema.prisma").unwrap();
@@ -468,5 +759,45 @@ model type {
             .next()
             .unwrap();
         assert!(!create.contains("created_at"));
+    }
+
+    #[test]
+    fn generates_typed_include_loaders_for_both_sides_of_a_relation() {
+        let schema = parse_and_validate(RELATION_SCHEMA, "schema.prisma").unwrap();
+        let files = generate(&schema, "schema.prisma").unwrap();
+
+        let user = &files["user.rs"];
+        assert!(user.contains("pub struct UserInclude"));
+        assert!(user.contains("pub fn posts(mut self) -> Self"));
+        assert!(user.contains("pub posts: Vec<Post>"));
+        assert!(user.contains("post::author_id.in_values(keys)"));
+
+        let post = &files["post.rs"];
+        assert!(post.contains("pub author: Option<User>"));
+        assert!(post.contains("user::id.in_values(keys)"));
+    }
+
+    #[test]
+    fn generates_named_relations_and_deduplicates_model_imports() {
+        let schema = parse_and_validate(NAMED_RELATION_SCHEMA, "schema.prisma").unwrap();
+        let files = generate(&schema, "schema.prisma").unwrap();
+        let user = &files["user.rs"];
+        let message = &files["message.rs"];
+
+        assert!(user.contains("message::sender_id.in_values(keys)"));
+        assert!(user.contains("message::receiver_id.in_values(keys)"));
+        assert_eq!(message.matches("use super::super::user::User;").count(), 1);
+    }
+
+    #[test]
+    fn generates_include_loaders_for_explicit_join_models() {
+        let schema = parse_and_validate(JOIN_MODEL_SCHEMA, "schema.prisma").unwrap();
+        let files = generate(&schema, "schema.prisma").unwrap();
+
+        assert!(files["user.rs"].contains("pub memberships: Vec<Membership>"));
+        assert!(files["role.rs"].contains("pub memberships: Vec<Membership>"));
+        let membership = &files["membership.rs"];
+        assert!(membership.contains("pub user: Option<User>"));
+        assert!(membership.contains("pub role: Option<Role>"));
     }
 }

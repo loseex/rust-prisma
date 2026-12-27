@@ -33,6 +33,21 @@ let users = db
 
 Filters support comparisons, `in_values`, `not_in`, string `contains`/`starts_with`/`ends_with`, `is_null`, and logical `and`, `or`, and `negate`. Values are bound parameters; table and column identifiers are quoted separately. Empty `in_values` matches no rows, while empty `not_in` matches all rows.
 
+## Relations
+
+Generated clients support one-hop eager loading for validated one-to-one and one-to-many relations. Select relation fields with the model's include builder:
+
+```rust,ignore
+let users = db
+    .user()
+    .find_many()
+    .include(generated::user::UserInclude::new().posts())
+    .exec()
+    .await?;
+```
+
+The result is `Vec<UserWithRelations>`; each item contains the base record in `.user` and the selected relation in `.posts`. Each selected relation is loaded in a batched query. Explicit join models can be included as ordinary one-to-many relations; include does not yet recursively load through the join model.
+
 ## CRUD
 
 Generated model clients provide `find_unique` by primary key, `find_first`, `find_many`, `count`, `create`, `create_many`, `update`, `update_many`, `delete`, and `delete_many`. Bulk update/delete require an explicit typed `Filter`; empty bulk inserts return zero, and an empty update payload is a no-op. Update payload fields are optional; nullable fields use nested `Option` so callers can distinguish “unchanged” from “set to NULL”.
@@ -41,4 +56,4 @@ All fallible database operations return `rustprisma::Result<T>`. SQLx errors rem
 
 ## Current boundaries
 
-This MVP supports only PostgreSQL. It does not generate migrations or introspection, load relations, implement nested writes/transactions, or support composite primary keys. Relation declarations are parsed and validated, but relation fields are not included in generated model structs. See `README.md` and `schema.md` for the supported DSL subset.
+This MVP supports only PostgreSQL. It does not generate migrations or introspection, implement nested writes/transactions, or support composite relation keys and composite primary keys. Relations are read-only through one-hop eager loading; explicit join models are not flattened into direct many-to-many fields. See `README.md` and `schema.md` for the supported DSL subset.

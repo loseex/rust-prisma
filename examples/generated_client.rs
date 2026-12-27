@@ -10,11 +10,14 @@ fn main() {
 }
 
 async fn query_users(db: &generated::PrismaClient) {
-    let _query = db
+    let _users = db
         .user()
         .find_many()
         .filter(generated::user::email.eq("dev@example.com"))
+        .include(generated::user::UserInclude::new().posts())
         .order_by(generated::user::created_at.desc())
         .limit(50)
-        .offset(0);
+        .offset(0)
+        .exec()
+        .await;
 }

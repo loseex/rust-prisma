@@ -1,4 +1,4 @@
-use std::marker::PhantomData;
+use std::{future::Future, marker::PhantomData, pin::Pin};
 
 use sqlx::{FromRow, Postgres, postgres::PgArguments};
 
@@ -207,6 +207,30 @@ pub struct ModelClient<'a, T> {
     marker: PhantomData<fn() -> T>,
 }
 
+pub struct NoInclude;
+
+pub trait RelationInclude<T>: Send + Sync {
+    type Output: Send;
+
+    fn load<'a>(
+        &'a self,
+        client: &'a Client,
+        records: Vec<T>,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Self::Output>>> + Send + 'a>>;
+}
+
+impl<T: Send + 'static> RelationInclude<T> for NoInclude {
+    type Output = T;
+
+    fn load<'a>(
+        &'a self,
+        _client: &'a Client,
+        records: Vec<T>,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Self::Output>>> + Send + 'a>> {
+        Box::pin(async move { Ok(records) })
+    }
+}
+
 impl<'a, T> ModelClient<'a, T> {
     pub(crate) fn new(
         client: &'a Client,
@@ -230,6 +254,7 @@ impl<'a, T> ModelClient<'a, T> {
             order_by: Vec::new(),
             limit: None,
             offset: None,
+            include: NoInclude,
             marker: PhantomData,
         }
     }
@@ -414,7 +439,7 @@ where
     }
 }
 
-pub struct FindManyQuery<'a, T> {
+pub struct FindManyQuery<'a, T, I = NoInclude> {
     client: &'a Client,
     table: &'static str,
     columns: &'static [&'static str],
@@ -422,10 +447,11 @@ pub struct FindManyQuery<'a, T> {
     order_by: Vec<OrderBy>,
     limit: Option<u64>,
     offset: Option<u64>,
+    include: I,
     marker: PhantomData<fn() -> T>,
 }
 
-impl<'a, T> FindManyQuery<'a, T> {
+impl<'a, T, I> FindManyQuery<'a, T, I> {
     pub fn filter(mut self, filter: Filter) -> Self {
         self.filter = Some(match self.filter.take() {
             Some(existing) => existing.and(filter),
@@ -448,22 +474,38 @@ impl<'a, T> FindManyQuery<'a, T> {
         self.offset = Some(offset);
         self
     }
-}
 
-impl<'a, T> FindManyQuery<'a, T>
-where
-    T: for<'row> FromRow<'row, sqlx::postgres::PgRow> + Send + Unpin,
-{
-    pub async fn exec(self) -> Result<Vec<T>> {
-        let writer = self.render()?;
-        execute_query_as(&writer)
-            .fetch_all(self.client.pool())
-            .await
-            .map_err(Into::into)
+    pub fn include<R>(self, include: R) -> FindManyQuery<'a, T, R> {
+        FindManyQuery {
+            client: self.client,
+            table: self.table,
+            columns: self.columns,
+            filter: self.filter,
+            order_by: self.order_by,
+            limit: self.limit,
+            offset: self.offset,
+            include,
+            marker: PhantomData,
+        }
     }
 }
 
-impl<'a, T> FindManyQuery<'a, T> {
+impl<'a, T, I> FindManyQuery<'a, T, I>
+where
+    T: for<'row> FromRow<'row, sqlx::postgres::PgRow> + Send + Unpin,
+    I: RelationInclude<T>,
+{
+    pub async fn exec(self) -> Result<Vec<I::Output>> {
+        let writer = self.render()?;
+        let records = execute_query_as(&writer)
+            .fetch_all(self.client.pool())
+            .await
+            .map_err(Error::from)?;
+        self.include.load(self.client, records).await
+    }
+}
+
+impl<'a, T, I> FindManyQuery<'a, T, I> {
     fn render(&self) -> Result<SqlWriter> {
         let mut writer = SqlWriter::default();
         writer.push("SELECT ");
@@ -492,9 +534,9 @@ impl<'a, T> FindManyQuery<'a, T> {
     }
 }
 
-pub struct FindFirstQuery<'a, T>(FindManyQuery<'a, T>);
+pub struct FindFirstQuery<'a, T, I = NoInclude>(FindManyQuery<'a, T, I>);
 
-impl<'a, T> FindFirstQuery<'a, T> {
+impl<'a, T, I> FindFirstQuery<'a, T, I> {
     pub fn filter(mut self, filter: Filter) -> Self {
         self.0 = self.0.filter(filter);
         self
@@ -504,13 +546,18 @@ impl<'a, T> FindFirstQuery<'a, T> {
         self.0 = self.0.order_by(order_by);
         self
     }
+
+    pub fn include<R>(self, include: R) -> FindFirstQuery<'a, T, R> {
+        FindFirstQuery(self.0.include(include))
+    }
 }
 
-impl<'a, T> FindFirstQuery<'a, T>
+impl<'a, T, I> FindFirstQuery<'a, T, I>
 where
     T: for<'row> FromRow<'row, sqlx::postgres::PgRow> + Send + Unpin,
+    I: RelationInclude<T>,
 {
-    pub async fn exec(mut self) -> Result<Option<T>> {
+    pub async fn exec(mut self) -> Result<Option<I::Output>> {
         self.0.limit = Some(1);
         Ok(self.0.exec().await?.into_iter().next())
     }

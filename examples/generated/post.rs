@@ -8,6 +8,7 @@ pub const published: ::rustprisma::Field<bool> = ::rustprisma::Field::new("publi
 pub const author_id: ::rustprisma::Field<i32> = ::rustprisma::Field::new("authorId");
 
 mod model {
+    use super::super::user::User;
     #[derive(Clone, Debug, ::sqlx::FromRow)]
     pub struct Post {
         #[sqlx(rename = "id")]
@@ -124,6 +125,77 @@ mod model {
             self.inner.delete_many(filter).await
         }
     }
+    #[derive(Clone, Debug, Default)]
+    pub struct PostInclude {
+        include_author: bool,
+    }
+
+    impl PostInclude {
+        pub fn new() -> Self {
+            Self::default()
+        }
+        pub fn author(mut self) -> Self {
+            self.include_author = true;
+            self
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    pub struct PostWithRelations {
+        pub post: Post,
+        pub author: Option<User>,
+    }
+
+    impl ::rustprisma::RelationInclude<Post> for PostInclude {
+        type Output = PostWithRelations;
+
+        fn load<'a>(
+            &'a self,
+            client: &'a ::rustprisma::Client,
+            records: Vec<Post>,
+        ) -> ::std::pin::Pin<
+            Box<
+                dyn ::std::future::Future<Output = ::rustprisma::Result<Vec<Self::Output>>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            Box::pin(async move {
+                let mut included = records
+                    .iter()
+                    .cloned()
+                    .map(|record| PostWithRelations {
+                        post: record,
+                        author: None,
+                    })
+                    .collect::<Vec<_>>();
+                if self.include_author {
+                    let keys = records
+                        .iter()
+                        .map(|record| record.author_id.clone())
+                        .collect::<Vec<_>>();
+                    if !keys.is_empty() {
+                        let related = client
+                            .model::<super::super::user::User>(
+                                "User",
+                                &["id", "email", "name", "role", "createdAt"],
+                            )
+                            .find_many()
+                            .filter(super::super::user::id.in_values(keys))
+                            .exec()
+                            .await?;
+                        for (index, record) in records.iter().enumerate() {
+                            included[index].author = related
+                                .iter()
+                                .find(|item| item.id == record.author_id)
+                                .cloned();
+                        }
+                    }
+                }
+                Ok(included)
+            })
+        }
+    }
 }
 
-pub use model::{Post, PostClient, PostCreate, PostUpdate};
+pub use model::{Post, PostClient, PostCreate, PostInclude, PostUpdate, PostWithRelations};

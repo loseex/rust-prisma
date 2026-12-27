@@ -8,7 +8,9 @@ use std::{fmt, time::Duration};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 
 pub use chrono;
-pub use query::{Field, Filter, FindFirstQuery, FindManyQuery, ModelClient, OrderBy};
+pub use query::{
+    Field, Filter, FindFirstQuery, FindManyQuery, ModelClient, NoInclude, OrderBy, RelationInclude,
+};
 pub use rust_decimal;
 pub use rustprisma_generator::{GeneratedFiles, generate};
 pub use rustprisma_schema::{
