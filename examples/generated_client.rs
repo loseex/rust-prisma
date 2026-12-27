@@ -7,6 +7,12 @@ fn main() {
         email: "dev@example.com".to_owned(),
         name: Some("Developer".to_owned()),
     };
+    let _nested_relations =
+        generated::user::UserNestedWrites::new().posts(generated::post::PostNestedWrite::Create(
+            generated::post::PostNestedCreate::new(generated::post::PostNestedCreateData {
+                title: "Nested post".to_owned(),
+            }),
+        ));
 }
 
 async fn query_users(db: &generated::PrismaClient) {

@@ -33,7 +33,8 @@ mod model {
         pub name: Option<String>,
     }
     impl UserCreate {
-        fn into_fields(self) -> Vec<(&'static str, ::rustprisma::Value)> {
+        #[doc(hidden)]
+        pub fn into_fields(self) -> Vec<(&'static str, ::rustprisma::Value)> {
             vec![
                 ("email", ::rustprisma::IntoValue::into_value(self.email)),
                 ("name", ::rustprisma::IntoValue::into_value(self.name)),
@@ -49,7 +50,8 @@ mod model {
         pub created_at: Option<::chrono::DateTime<::chrono::Utc>>,
     }
     impl UserUpdate {
-        fn into_fields(self) -> Vec<(&'static str, ::rustprisma::Value)> {
+        #[doc(hidden)]
+        pub fn into_fields(self) -> Vec<(&'static str, ::rustprisma::Value)> {
             let mut fields = Vec::new();
             if let Some(value) = self.email {
                 fields.push(("email", ::rustprisma::IntoValue::into_value(value)));
@@ -64,6 +66,129 @@ mod model {
                 fields.push(("createdAt", ::rustprisma::IntoValue::into_value(value)));
             }
             fields
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    pub struct UserNestedCreateData {
+        pub email: String,
+        pub name: Option<String>,
+    }
+    impl UserNestedCreateData {
+        #[doc(hidden)]
+        pub fn into_fields(self) -> Vec<(&'static str, ::rustprisma::Value)> {
+            vec![
+                ("email", ::rustprisma::IntoValue::into_value(self.email)),
+                ("name", ::rustprisma::IntoValue::into_value(self.name)),
+            ]
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    pub struct UserNestedCreate {
+        pub data: UserNestedCreateData,
+        pub relations: UserNestedWrites,
+    }
+
+    impl UserNestedCreate {
+        pub fn new(data: UserNestedCreateData) -> Self {
+            Self {
+                data,
+                relations: UserNestedWrites::default(),
+            }
+        }
+        pub fn with_relations(mut self, relations: UserNestedWrites) -> Self {
+            self.relations = relations;
+            self
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    pub enum UserNestedWrite {
+        Create(UserNestedCreate),
+        Connect(i32),
+        Disconnect(Option<i32>),
+        Update {
+            id: i32,
+            data: UserUpdate,
+            relations: UserNestedWrites,
+        },
+        Delete(i32),
+    }
+
+    #[derive(Clone, Debug, Default)]
+    pub struct UserNestedWrites {
+        posts: Vec<super::super::post::PostNestedWrite>,
+    }
+
+    impl UserNestedWrites {
+        pub fn new() -> Self {
+            Self::default()
+        }
+        pub fn posts(mut self, operation: super::super::post::PostNestedWrite) -> Self {
+            self.posts.push(operation);
+            self
+        }
+
+        #[doc(hidden)]
+        pub fn into_relation_writes(self) -> Vec<::rustprisma::RelationWrite> {
+            let mut writes = Vec::new();
+            if !self.posts.is_empty() {
+                let operations = self
+                    .posts
+                    .into_iter()
+                    .map(|operation| match operation {
+                        super::super::post::PostNestedWrite::Create(create) => {
+                            ::rustprisma::RelationOperation::Create {
+                                fields: create.data.into_fields(),
+                                relations: create.relations.into_relation_writes(),
+                            }
+                        }
+                        super::super::post::PostNestedWrite::Connect(id) => {
+                            ::rustprisma::RelationOperation::Connect(
+                                ::rustprisma::IntoValue::into_value(id),
+                            )
+                        }
+                        super::super::post::PostNestedWrite::Disconnect(id) => {
+                            ::rustprisma::RelationOperation::Disconnect(
+                                id.map(::rustprisma::IntoValue::into_value),
+                            )
+                        }
+                        super::super::post::PostNestedWrite::Update {
+                            id,
+                            data,
+                            relations,
+                        } => ::rustprisma::RelationOperation::Update {
+                            id: ::rustprisma::IntoValue::into_value(id),
+                            fields: data.into_fields(),
+                            relations: relations.into_relation_writes(),
+                        },
+                        super::super::post::PostNestedWrite::Delete(id) => {
+                            ::rustprisma::RelationOperation::Delete(
+                                ::rustprisma::IntoValue::into_value(id),
+                            )
+                        }
+                    })
+                    .collect();
+                writes.push(::rustprisma::RelationWrite::new(
+                    ::rustprisma::RelationMetadata {
+                        target: ::rustprisma::ModelMetadata {
+                            table: "Post",
+                            columns: &["id", "title", "published", "authorId"],
+                            id_column: "id",
+                            id_kind: ::rustprisma::ValueKind::Int,
+                        },
+                        foreign_key_column: "authorId",
+                        foreign_key_kind: ::rustprisma::ValueKind::Int,
+                        foreign_key_on_parent: false,
+                        foreign_key_nullable: false,
+                        singular: false,
+                        join_model: false,
+                    },
+                    operations,
+                ));
+            }
+            writes
         }
     }
 
@@ -96,6 +221,21 @@ mod model {
         pub async fn create(&self, data: UserCreate) -> ::rustprisma::Result<User> {
             self.inner.create_record(data.into_fields()).await
         }
+        pub async fn create_with_relations(
+            &self,
+            data: UserNestedCreateData,
+            relations: UserNestedWrites,
+        ) -> ::rustprisma::Result<User> {
+            self.inner
+                .create_with_relations(
+                    "id",
+                    ::rustprisma::ValueKind::Int,
+                    data.into_fields(),
+                    relations.into_relation_writes(),
+                    |record| ::rustprisma::IntoValue::into_value(record.id.clone()),
+                )
+                .await
+        }
         pub async fn create_many(
             &self,
             data: impl IntoIterator<Item = UserCreate>,
@@ -113,6 +253,22 @@ mod model {
                     "id",
                     ::rustprisma::IntoValue::into_value(id),
                     data.into_fields(),
+                )
+                .await
+        }
+        pub async fn update_with_relations(
+            &self,
+            id: i32,
+            data: UserUpdate,
+            relations: UserNestedWrites,
+        ) -> ::rustprisma::Result<Option<User>> {
+            self.inner
+                .update_with_relations(
+                    "id",
+                    ::rustprisma::ValueKind::Int,
+                    ::rustprisma::IntoValue::into_value(id),
+                    data.into_fields(),
+                    relations.into_relation_writes(),
                 )
                 .await
         }
@@ -206,4 +362,7 @@ mod model {
     }
 }
 
-pub use model::{User, UserClient, UserCreate, UserInclude, UserUpdate, UserWithRelations};
+pub use model::{
+    User, UserClient, UserCreate, UserInclude, UserNestedCreate, UserNestedCreateData,
+    UserNestedWrite, UserNestedWrites, UserUpdate, UserWithRelations,
+};
