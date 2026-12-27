@@ -1,8 +1,10 @@
 [package]
 name = "rustprisma-cli"
 description = "Command-line interface for RustPrisma, providing schema validation and deterministic Rust code generation from Prisma-inspired schema files."
+repository = "https://github.com/loseex/rust-prisma"
+documentation = "https://docs.rs/rustprisma-cli"
 license = "MIT"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 
@@ -12,6 +14,6 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
-rust-prisma = { version = "0.1.0", path = "../.." }
+rust-prisma = { version = "0.2.0", path = "../.." }
 dotenvy = "0.15"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

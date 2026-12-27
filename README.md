@@ -12,7 +12,7 @@ For setup and use from a separate Cargo application, see the [application usage 
 
 ## Quick start
 
-Add the library to your application with `rust-prisma = "0.1.0"` in `Cargo.toml`, then place a schema at `prisma/schema.prisma`:
+Add the library to your application with `rust-prisma = "0.2.0"` in `Cargo.toml`, then place a schema at `prisma/schema.prisma`:
 
 ```prisma
 generator client {

@@ -2,8 +2,9 @@
 name = "rust-prisma"
 description = "A schema-first Rust ORM with a Prisma-inspired DSL, PostgreSQL support, type-safe queries, and deterministic code generation."
 repository = "https://github.com/loseex/rust-prisma"
+documentation = "https://docs.rs/rust-prisma"
 license = "MIT"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 
@@ -16,8 +17,8 @@ name = "rustprisma"
 path = "src/lib.rs"
 
 [dependencies]
-rustprisma-schema = { version = "0.1.0", path = "crates/rustprisma-schema" }
-rustprisma-generator = { version = "0.1.0", path = "crates/rustprisma-generator" }
+rustprisma-schema = { version = "0.2.0", path = "crates/rustprisma-schema" }
+rustprisma-generator = { version = "0.2.0", path = "crates/rustprisma-generator" }
 dotenvy = "0.15"
 chrono = { version = "0.4", features = ["serde"] }
 rust_decimal = { version = "1", features = ["serde"] }

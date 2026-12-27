@@ -13,7 +13,7 @@ Add RustPrisma and its runtime dependencies to the application's `Cargo.toml`:
 
 ```toml
 [dependencies]
-rust-prisma = "0.1.0"
+rust-prisma = "0.2.0"
 sqlx = { version = "0.8.6", default-features = false, features = ["chrono", "json", "macros", "postgres", "runtime-tokio-rustls", "rust_decimal"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
@@ -32,10 +32,10 @@ Install the latest CLI version published on crates.io:
 cargo install rustprisma-cli
 ```
 
-To install the currently published `0.1.0` release specifically:
+To install the `0.2.0` release specifically:
 
 ```text
-cargo install rustprisma-cli@0.1.0
+cargo install rustprisma-cli@0.2.0
 ```
 
 The installed executable is named `rustprisma`. During CLI development, you can instead install it from a local checkout:
