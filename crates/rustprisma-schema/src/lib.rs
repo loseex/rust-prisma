@@ -921,17 +921,32 @@ impl<'a> Validator<'a> {
                 );
             }
         }
-        let target_model = self
+        let Some(target_model) = self
             .schema
             .models
             .iter()
-            .find(|candidate| candidate.name == field.field_type);
-        if let Some(target_model) = target_model {
-            if !target_model
-                .fields
-                .iter()
-                .any(|candidate| candidate.field_type == model.name)
-            {
+            .find(|candidate| candidate.name == field.field_type)
+        else {
+            return;
+        };
+
+        let current_relation_name = relation_name(attribute);
+        let inverse_candidates = target_model
+            .fields
+            .iter()
+            .filter(|candidate| {
+                candidate.field_type == model.name
+                    && (target_model.name != model.name || candidate.name != field.name)
+                    && candidate
+                        .attributes
+                        .iter()
+                        .find(|candidate| candidate.name == "relation")
+                        .and_then(relation_name)
+                        == current_relation_name
+            })
+            .collect::<Vec<_>>();
+        let inverse = match inverse_candidates.as_slice() {
+            [] => {
                 self.push(
                     &attribute.span,
                     format!(
@@ -939,79 +954,177 @@ impl<'a> Validator<'a> {
                         field.name, target_model.name
                     ),
                 );
+                None
             }
-            let local = list_argument(attribute, "fields");
-            let references = list_argument(attribute, "references");
-            if local.is_some() != references.is_some() {
+            [inverse] => Some(*inverse),
+            _ => {
                 self.push(
                     &attribute.span,
-                    "relation `fields` and `references` must be specified together",
+                    format!(
+                        "relation `{}` has an ambiguous inverse relation on `{}`; add a relation name",
+                        field.name, target_model.name
+                    ),
                 );
+                inverse_candidates.first().copied()
             }
-            if let (Some(local), Some(references)) = (local, references) {
-                if local.len() != references.len() || local.is_empty() {
-                    self.push(
-                        &attribute.span,
-                        "relation `fields` and `references` must have the same non-zero length",
-                    );
-                }
-                for (local_name, referenced_name) in local.iter().zip(&references) {
-                    let local_field = model
-                        .fields
-                        .iter()
-                        .find(|candidate| candidate.name == *local_name);
-                    let referenced_field = target_model
-                        .fields
-                        .iter()
-                        .find(|candidate| candidate.name == *referenced_name);
-                    if let (Some(local_field), Some(referenced_field)) =
-                        (local_field, referenced_field)
-                    {
-                        if local_field.field_type != referenced_field.field_type {
-                            self.push(
-                                &attribute.span,
-                                "relation local and referenced fields must have matching types",
-                            );
-                        }
-                    }
-                }
-                for name in &local {
-                    if !model.fields.iter().any(|candidate| candidate.name == *name) {
+        };
+
+        let local = list_argument(attribute, "fields");
+        let references = list_argument(attribute, "references");
+        if local.is_some() != references.is_some() {
+            self.push(
+                &attribute.span,
+                "relation `fields` and `references` must be specified together",
+            );
+        }
+
+        let inverse_attribute = inverse.and_then(|inverse| {
+            inverse
+                .attributes
+                .iter()
+                .find(|candidate| candidate.name == "relation")
+        });
+        let inverse_local =
+            inverse_attribute.and_then(|attribute| list_argument(attribute, "fields"));
+        let inverse_references =
+            inverse_attribute.and_then(|attribute| list_argument(attribute, "references"));
+        if inverse_local.is_some() != inverse_references.is_some() {
+            self.push(
+                &inverse_attribute.unwrap().span,
+                "relation `fields` and `references` must be specified together",
+            );
+        }
+        let current_has_foreign_key = local.is_some() && references.is_some();
+        let inverse_has_foreign_key = inverse_local.is_some() && inverse_references.is_some();
+        if current_has_foreign_key && inverse_has_foreign_key {
+            self.push(
+                &attribute.span,
+                "relation foreign-key fields must be specified on only one side",
+            );
+        }
+        let owner = if current_has_foreign_key {
+            Some((model, field, attribute, local.unwrap(), references.unwrap()))
+        } else if inverse_has_foreign_key {
+            let inverse = inverse.unwrap();
+            let inverse_attribute = inverse_attribute.unwrap();
+            Some((
+                target_model,
+                inverse,
+                inverse_attribute,
+                inverse_local.unwrap(),
+                inverse_references.unwrap(),
+            ))
+        } else {
+            None
+        };
+        let Some((owner_model, owner_field, owner_attribute, local, references)) = owner else {
+            self.push(
+                &attribute.span,
+                "relation must define `fields` and `references` on exactly one side",
+            );
+            return;
+        };
+        if owner_field.list {
+            self.push(
+                &owner_attribute.span,
+                "relation foreign-key fields must be defined on a singular relation field",
+            );
+        }
+        if local.len() != references.len() || local.is_empty() {
+            self.push(
+                &owner_attribute.span,
+                "relation `fields` and `references` must have the same non-zero length",
+            );
+        }
+        if local.len() > 1 || references.len() > 1 {
+            self.push(
+                &owner_attribute.span,
+                "composite relation keys are not supported",
+            );
+        }
+
+        let referenced_model = if owner_model.name == model.name {
+            target_model
+        } else {
+            model
+        };
+        for (local_name, referenced_name) in local.iter().zip(&references) {
+            let local_field = owner_model
+                .fields
+                .iter()
+                .find(|candidate| candidate.name == *local_name);
+            let referenced_field = referenced_model
+                .fields
+                .iter()
+                .find(|candidate| candidate.name == *referenced_name);
+            match (local_field, referenced_field) {
+                (Some(local_field), Some(referenced_field)) => {
+                    if model_names.contains(local_field.field_type.as_str()) {
                         self.push(
-                            &attribute.span,
-                            format!("relation references unknown local field `{name}`"),
+                            &owner_attribute.span,
+                            format!("relation local field `{local_name}` must be scalar"),
+                        );
+                    }
+                    if local_field.field_type != referenced_field.field_type {
+                        self.push(
+                            &owner_attribute.span,
+                            "relation local and referenced fields must have matching types",
+                        );
+                    }
+                    if owner_field.optional != local_field.optional {
+                        self.push(
+                            &owner_attribute.span,
+                            "relation field optionality must match its foreign-key field",
+                        );
+                    }
+                    let one_to_one = !field.list && inverse.is_some_and(|inverse| !inverse.list);
+                    if one_to_one
+                        && !local_field
+                            .attributes
+                            .iter()
+                            .any(|attribute| matches!(attribute.name.as_str(), "id" | "unique"))
+                    {
+                        self.push(
+                            &owner_attribute.span,
+                            "one-to-one relation foreign-key field must be unique",
                         );
                     }
                 }
-                for name in references {
-                    match target_model
-                        .fields
+                (None, _) => self.push(
+                    &owner_attribute.span,
+                    format!("relation references unknown local field `{local_name}`"),
+                ),
+                (_, None) => self.push(
+                    &owner_attribute.span,
+                    format!(
+                        "relation references unknown field `{referenced_name}` on `{}`",
+                        referenced_model.name
+                    ),
+                ),
+            }
+        }
+        for name in references {
+            match referenced_model
+                .fields
+                .iter()
+                .find(|candidate| candidate.name == name)
+            {
+                None => {}
+                Some(target)
+                    if !target
+                        .attributes
                         .iter()
-                        .find(|candidate| candidate.name == name)
-                    {
-                        None => self.push(
-                            &attribute.span,
-                            format!(
-                                "relation references unknown field `{name}` on `{}`",
-                                target_model.name
-                            ),
+                        .any(|attribute| matches!(attribute.name.as_str(), "id" | "unique")) =>
+                {
+                    self.push(
+                        &owner_attribute.span,
+                        format!(
+                            "relation target field `{name}` on `{}` must be unique",
+                            referenced_model.name
                         ),
-                        Some(target)
-                            if !target.attributes.iter().any(|attribute| {
-                                matches!(attribute.name.as_str(), "id" | "unique")
-                            }) =>
-                        {
-                            self.push(
-                                &attribute.span,
-                                format!(
-                                    "relation target field `{name}` on `{}` must be unique",
-                                    target_model.name
-                                ),
-                            );
-                        }
-                        Some(_) => {}
-                    }
+                    );
                 }
+                Some(_) => {}
             }
         }
     }
@@ -1065,6 +1178,23 @@ fn list_argument<'a>(attribute: &'a Attribute, name: &str) -> Option<Vec<&'a str
             })
             .collect(),
     )
+}
+
+fn relation_name(attribute: &Attribute) -> Option<&str> {
+    attribute
+        .arguments
+        .iter()
+        .find(|argument| argument.name.as_deref() == Some("name"))
+        .or_else(|| {
+            attribute
+                .arguments
+                .iter()
+                .find(|argument| argument.name.is_none())
+        })
+        .and_then(|argument| match &argument.value {
+            Value::String(value) | Value::Identifier(value) => Some(value.as_str()),
+            _ => None,
+        })
 }
 
 #[cfg(test)]
@@ -1182,6 +1312,108 @@ model Price {
         assert_eq!(error.span.offset, 6);
         assert_eq!(error.span.line, 2);
         assert_eq!(error.span.column, 1);
+    }
+
+    #[test]
+    fn rejects_ambiguous_inverse_relation_fields() {
+        let schema = r#"
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+model User {
+  id Int @id
+  posts Post[]
+  featuredPosts Post[]
+}
+model Post {
+  id Int @id
+  userId Int
+  user User @relation(fields: [userId], references: [id])
+}
+"#;
+
+        let diagnostics = parse_and_validate(schema, "schema.prisma").unwrap_err();
+
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| { diagnostic.message.contains("ambiguous inverse relation") })
+        );
+    }
+
+    #[test]
+    fn rejects_composite_relation_keys_until_they_are_supported() {
+        let schema = r#"
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+model Parent {
+  id Int @id
+  tenantId Int @unique
+  children Child[]
+}
+model Child {
+  id Int @id
+  parentId Int
+  tenantId Int
+  parent Parent @relation(fields: [parentId, tenantId], references: [id, tenantId])
+}
+"#;
+
+        let diagnostics = parse_and_validate(schema, "schema.prisma").unwrap_err();
+
+        assert!(diagnostics.iter().any(|diagnostic| {
+            diagnostic
+                .message
+                .contains("composite relation keys are not supported")
+        }));
+    }
+
+    #[test]
+    fn validates_one_to_one_relations_with_unique_foreign_keys() {
+        let schema = r#"
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+model User {
+  id Int @id
+  profile Profile?
+}
+model Profile {
+  id Int @id
+  userId Int @unique
+  user User @relation(fields: [userId], references: [id])
+}
+"#;
+
+        assert!(parse_and_validate(schema, "schema.prisma").is_ok());
+    }
+
+    #[test]
+    fn matches_multiple_relations_by_positional_name() {
+        let schema = r#"
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+model User {
+  id Int @id
+  sent Message[] @relation("Sent")
+  received Message[] @relation("Received")
+}
+model Message {
+  id Int @id
+  senderId Int
+  receiverId Int
+  sender User @relation("Sent", fields: [senderId], references: [id])
+  receiver User @relation("Received", fields: [receiverId], references: [id])
+}
+"#;
+
+        assert!(parse_and_validate(schema, "schema.prisma").is_ok());
     }
 
     #[test]

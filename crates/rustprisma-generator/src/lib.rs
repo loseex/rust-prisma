@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rustprisma_schema::{Attribute, Diagnostic, Enum, Field, Model, Schema, Span, Value, validate};
 
@@ -56,12 +56,15 @@ pub fn generate(
 
 fn generate_enum(enumeration: &Enum) -> String {
     let mut source = format!(
-        "#[derive(Clone, Debug, PartialEq, Eq, ::sqlx::Type)]\n#[sqlx(type_name = \"{}\", rename_all = \"snake_case\")]\npub enum {} {{\n",
+        "#[derive(Clone, Debug, PartialEq, Eq, ::sqlx::Type)]\n#[sqlx(type_name = \"{}\")]\npub enum {} {{\n",
         enumeration.name,
         pascal_case(&enumeration.name)
     );
     for value in &enumeration.values {
-        source.push_str(&format!("    {},\n", pascal_case(value)));
+        source.push_str(&format!(
+            "    #[sqlx(rename = {value:?})]\n    {},\n",
+            pascal_case(value)
+        ));
     }
     source.push_str("}\n\n");
     source.push_str(&format!(
@@ -73,7 +76,7 @@ fn generate_enum(enumeration: &Enum) -> String {
         source.push_str(&format!(
             "            Self::{} => {:?},\n",
             pascal_case(value),
-            snake_case(value)
+            value
         ));
     }
     source.push_str(&format!(
@@ -114,6 +117,19 @@ fn generate_model(model: &Model, schema: &Schema) -> String {
             ));
         }
     }
+    let relation_types = model
+        .fields
+        .iter()
+        .filter(|field| is_relation(field, schema))
+        .map(|field| field.field_type.as_str())
+        .collect::<BTreeSet<_>>();
+    for relation_type in relation_types {
+        source.push_str(&format!(
+            "    use super::super::{}::{};\n",
+            snake_case(relation_type),
+            pascal_case(relation_type)
+        ));
+    }
     source.push_str(&format!(
         "    #[derive(Clone, Debug, ::sqlx::FromRow)]\n    pub struct {model_type} {{\n"
     ));
@@ -135,10 +151,22 @@ fn generate_model(model: &Model, schema: &Schema) -> String {
     source.push_str("    }\n\n");
     source.push_str(&indent(&generate_create_type(&fields, schema, &model_type)));
     source.push_str(&indent(&generate_update_type(&fields, schema, &model_type)));
+    source.push_str(&indent(&generate_nested_write_types(
+        model,
+        schema,
+        &model_type,
+    )));
 
     if let Some(id) = primary_key(model) {
         if let Some(id_type) = rust_type(id, schema) {
             let column = map_value(&id.attributes, "map").unwrap_or_else(|| id.name.clone());
+            let id_kind = value_kind_expression(id, schema).unwrap();
+            let id_name = rust_identifier(&snake_case(&id.name));
+            let id_value = if is_copy_scalar(id) {
+                format!("record.{id_name}")
+            } else {
+                format!("record.{id_name}.clone()")
+            };
             source.push_str(&format!(
                 "    pub struct {model_type}Client<'a> {{\n        inner: ::rustprisma::ModelClient<'a, {model_type}>,\n    }}\n\n    impl<'a> {model_type}Client<'a> {{\n        #[doc(hidden)]\n        pub fn new(inner: ::rustprisma::ModelClient<'a, {model_type}>) -> Self {{\n            Self {{ inner }}\n        }}\n\n        pub fn find_many(&self) -> ::rustprisma::FindManyQuery<'a, {model_type}> {{\n            self.inner.find_many()\n        }}\n\n        pub fn find_first(&self) -> ::rustprisma::FindFirstQuery<'a, {model_type}> {{\n            self.inner.find_first()\n        }}\n\n        pub async fn count(&self) -> ::rustprisma::Result<i64> {{\n            self.inner.count().await\n        }}\n"
             ));
@@ -149,10 +177,16 @@ fn generate_model(model: &Model, schema: &Schema) -> String {
                 "        pub async fn create(&self, data: {model_type}Create) -> ::rustprisma::Result<{model_type}> {{\n            self.inner.create_record(data.into_fields()).await\n        }}\n"
             ));
             source.push_str(&format!(
+                "        pub async fn create_with_relations(&self, data: {model_type}NestedCreateData, relations: {model_type}NestedWrites) -> ::rustprisma::Result<{model_type}> {{\n            self.inner.create_with_relations({column:?}, {id_kind}, data.into_fields(), relations.into_relation_writes(), |record| ::rustprisma::IntoValue::into_value({id_value})).await\n        }}\n"
+            ));
+            source.push_str(&format!(
                 "        pub async fn create_many(&self, data: impl IntoIterator<Item = {model_type}Create>) -> ::rustprisma::Result<u64> {{\n            let rows = data.into_iter().map({model_type}Create::into_fields).collect();\n            self.inner.create_many_records(rows).await\n        }}\n"
             ));
             source.push_str(&format!(
                 "        pub async fn update(&self, id: {id_type}, data: {model_type}Update) -> ::rustprisma::Result<Option<{model_type}>> {{\n            self.inner.update_by_id({column:?}, ::rustprisma::IntoValue::into_value(id), data.into_fields()).await\n        }}\n"
+            ));
+            source.push_str(&format!(
+                "        pub async fn update_with_relations(&self, id: {id_type}, data: {model_type}Update, relations: {model_type}NestedWrites) -> ::rustprisma::Result<Option<{model_type}>> {{\n            self.inner.update_with_relations({column:?}, {id_kind}, ::rustprisma::IntoValue::into_value(id), data.into_fields(), relations.into_relation_writes()).await\n        }}\n"
             ));
             source.push_str(&format!(
                 "        pub async fn update_many(&self, filter: ::rustprisma::Filter, data: {model_type}Update) -> ::rustprisma::Result<u64> {{\n            self.inner.update_many(filter, data.into_fields()).await\n        }}\n"
@@ -166,9 +200,10 @@ fn generate_model(model: &Model, schema: &Schema) -> String {
             source.push_str("    }\n");
         }
     }
+    source.push_str(&generate_include_types(model, schema, &model_type));
     source.push_str("}\n\npub use model::{");
     source.push_str(&format!(
-        "{model_type}, {model_type}Create, {model_type}Update, {model_type}Client"
+        "{model_type}, {model_type}Create, {model_type}NestedCreateData, {model_type}Update, {model_type}Client, {model_type}Include, {model_type}WithRelations, {model_type}NestedWrite, {model_type}NestedCreate, {model_type}NestedWrites"
     ));
     source.push_str("};\n");
     source
@@ -201,7 +236,7 @@ fn generate_create_type(fields: &[&Field], schema: &Schema, model_type: &str) ->
         ));
     }
     source.push_str("}\n");
-    source.push_str(&format!("impl {model_type}Create {{\n    fn into_fields(self) -> Vec<(&'static str, ::rustprisma::Value)> {{\n        vec![\n"));
+    source.push_str(&format!("impl {model_type}Create {{\n    #[doc(hidden)]\n    pub fn into_fields(self) -> Vec<(&'static str, ::rustprisma::Value)> {{\n        vec![\n"));
     for conversion in conversions {
         source.push_str(&conversion);
     }
@@ -232,12 +267,462 @@ fn generate_update_type(fields: &[&Field], schema: &Schema, model_type: &str) ->
         ));
     }
     source.push_str("}\n");
-    source.push_str(&format!("impl {model_type}Update {{\n    fn into_fields(self) -> Vec<(&'static str, ::rustprisma::Value)> {{\n        let mut fields = Vec::new();\n"));
+    source.push_str(&format!("impl {model_type}Update {{\n    #[doc(hidden)]\n    pub fn into_fields(self) -> Vec<(&'static str, ::rustprisma::Value)> {{\n        let mut fields = Vec::new();\n"));
     for conversion in conversions {
         source.push_str(&conversion);
     }
     source.push_str("        fields\n    }\n}\n\n");
     source
+}
+
+fn generate_nested_create_data_type(model: &Model, schema: &Schema, model_type: &str) -> String {
+    let foreign_keys = model
+        .fields
+        .iter()
+        .filter_map(|field| relation_attribute(field))
+        .flat_map(|attribute| relation_list_argument(attribute, "fields").unwrap_or_default())
+        .collect::<BTreeSet<_>>();
+    let create_fields = model.fields.iter().filter(|field| {
+        !has_attribute(field, "id")
+            && !has_attribute(field, "default")
+            && !has_attribute(field, "updatedAt")
+            && !foreign_keys.contains(field.name.as_str())
+            && !is_relation(field, schema)
+    });
+    let mut source =
+        format!("#[derive(Clone, Debug)]\npub struct {model_type}NestedCreateData {{\n");
+    let mut conversions = Vec::new();
+    for field in create_fields {
+        let Some(mut field_type) = rust_type(field, schema) else {
+            continue;
+        };
+        if field.optional {
+            field_type = format!("Option<{field_type}>");
+        }
+        let name = rust_identifier(&snake_case(&field.name));
+        let column = map_value(&field.attributes, "map").unwrap_or_else(|| field.name.clone());
+        source.push_str(&format!("    pub {name}: {field_type},\n"));
+        conversions.push(format!(
+            "            ({column:?}, ::rustprisma::IntoValue::into_value(self.{name})),\n"
+        ));
+    }
+    source.push_str("}\n");
+    source.push_str(&format!(
+        "impl {model_type}NestedCreateData {{\n    #[doc(hidden)]\n    pub fn into_fields(self) -> Vec<(&'static str, ::rustprisma::Value)> {{\n        vec![\n"
+    ));
+    for conversion in conversions {
+        source.push_str(&conversion);
+    }
+    source.push_str("        ]\n    }\n}\n\n");
+    source
+}
+
+fn generate_nested_write_types(model: &Model, schema: &Schema, model_type: &str) -> String {
+    let Some(id) = primary_key(model) else {
+        return String::new();
+    };
+    let Some(id_type) = rust_type(id, schema) else {
+        return String::new();
+    };
+    let mut source = generate_nested_create_data_type(model, schema, model_type);
+    source.push_str(&format!(
+        "#[derive(Clone, Debug)]\npub struct {model_type}NestedCreate {{\n    pub data: {model_type}NestedCreateData,\n    pub relations: {model_type}NestedWrites,\n}}\n\nimpl {model_type}NestedCreate {{\n    pub fn new(data: {model_type}NestedCreateData) -> Self {{ Self {{ data, relations: {model_type}NestedWrites::default() }} }}\n    pub fn with_relations(mut self, relations: {model_type}NestedWrites) -> Self {{ self.relations = relations; self }}\n}}\n\n"
+    ));
+    source.push_str(&format!(
+        "#[derive(Clone, Debug)]\npub enum {model_type}NestedWrite {{\n    Create({model_type}NestedCreate),\n    Connect({id_type}),\n    Disconnect(Option<{id_type}>),\n    Update {{ id: {id_type}, data: {model_type}Update, relations: {model_type}NestedWrites }},\n    Delete({id_type}),\n}}\n\n"
+    ));
+
+    let relations = model
+        .fields
+        .iter()
+        .filter(|field| is_relation(field, schema))
+        .collect::<Vec<_>>();
+    source.push_str(&format!(
+        "#[derive(Clone, Debug, Default)]\npub struct {model_type}NestedWrites {{\n"
+    ));
+    for relation in &relations {
+        source.push_str(&format!(
+            "    {}: Vec<super::super::{}::{}NestedWrite>,\n",
+            rust_identifier(&snake_case(&relation.name)),
+            snake_case(&relation.field_type),
+            pascal_case(&relation.field_type)
+        ));
+    }
+    source.push_str("}\n\n");
+    source.push_str(&format!(
+        "impl {model_type}NestedWrites {{\n    pub fn new() -> Self {{ Self::default() }}\n"
+    ));
+    for relation in &relations {
+        let relation_name = rust_identifier(&snake_case(&relation.name));
+        let target_type = pascal_case(&relation.field_type);
+        source.push_str(&format!(
+            "    pub fn {relation_name}(mut self, operation: super::super::{}::{target_type}NestedWrite) -> Self {{ self.{relation_name}.push(operation); self }}\n",
+            snake_case(&relation.field_type)
+        ));
+    }
+    source.push_str("\n    #[doc(hidden)]\n    pub fn into_relation_writes(self) -> Vec<::rustprisma::RelationWrite> {\n");
+    let has_relation_metadata = relations
+        .iter()
+        .any(|relation| relation_storage(model, relation, schema).is_some());
+    source.push_str(if has_relation_metadata {
+        "        let mut writes = Vec::new();\n"
+    } else {
+        "        let writes = Vec::new();\n"
+    });
+    for relation in &relations {
+        let Some((target, foreign_key, foreign_key_on_parent)) =
+            relation_storage(model, relation, schema)
+        else {
+            continue;
+        };
+        let Some(target_id) = primary_key(target) else {
+            continue;
+        };
+        let relation_name = rust_identifier(&snake_case(&relation.name));
+        let target_type = pascal_case(&relation.field_type);
+        let foreign_key_column =
+            map_value(&foreign_key.attributes, "map").unwrap_or_else(|| foreign_key.name.clone());
+        let id_column =
+            map_value(&target_id.attributes, "map").unwrap_or_else(|| target_id.name.clone());
+        let table = map_value(&target.attributes, "@@map").unwrap_or_else(|| target.name.clone());
+        let columns = target
+            .fields
+            .iter()
+            .filter(|field| !is_relation(field, schema))
+            .map(|field| {
+                format!(
+                    "{:?}",
+                    map_value(&field.attributes, "map").unwrap_or_else(|| field.name.clone())
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let target_id_kind = value_kind_expression(target_id, schema).unwrap();
+        let foreign_key_kind = value_kind_expression(foreign_key, schema).unwrap();
+        let join_model = is_explicit_join_model(target, schema);
+        let operation_conversion = format!(
+            "let operations = self.{relation_name}.into_iter().map(|operation| match operation {{\n                super::super::{}::{}NestedWrite::Create(create) => ::rustprisma::RelationOperation::Create {{ fields: create.data.into_fields(), relations: create.relations.into_relation_writes() }},\n                super::super::{}::{}NestedWrite::Connect(id) => ::rustprisma::RelationOperation::Connect(::rustprisma::IntoValue::into_value(id)),\n                super::super::{}::{}NestedWrite::Disconnect(id) => ::rustprisma::RelationOperation::Disconnect(id.map(::rustprisma::IntoValue::into_value)),\n                super::super::{}::{}NestedWrite::Update {{ id, data, relations }} => ::rustprisma::RelationOperation::Update {{ id: ::rustprisma::IntoValue::into_value(id), fields: data.into_fields(), relations: relations.into_relation_writes() }},\n                super::super::{}::{}NestedWrite::Delete(id) => ::rustprisma::RelationOperation::Delete(::rustprisma::IntoValue::into_value(id)),\n            }}).collect();\n            writes.push(::rustprisma::RelationWrite::new(\n                ::rustprisma::RelationMetadata {{\n                    target: ::rustprisma::ModelMetadata {{ table: {table:?}, columns: &[{columns}], id_column: {id_column:?}, id_kind: {target_id_kind} }},\n                    foreign_key_column: {foreign_key_column:?}, foreign_key_kind: {foreign_key_kind},\n                    foreign_key_on_parent: {foreign_key_on_parent}, foreign_key_nullable: {}, singular: {}, join_model: {join_model},\n                }}, operations,\n            ));\n",
+            snake_case(&relation.field_type),
+            target_type,
+            snake_case(&relation.field_type),
+            target_type,
+            snake_case(&relation.field_type),
+            target_type,
+            snake_case(&relation.field_type),
+            target_type,
+            snake_case(&relation.field_type),
+            target_type,
+            foreign_key.optional,
+            !relation.list,
+        );
+        source.push_str(&format!(
+            "        if !self.{relation_name}.is_empty() {{\n            {operation_conversion}        }}\n"
+        ));
+    }
+    source.push_str("        writes\n    }\n}\n\n");
+    source
+}
+
+fn is_explicit_join_model(model: &Model, schema: &Schema) -> bool {
+    model
+        .fields
+        .iter()
+        .filter(|field| is_relation(field, schema))
+        .filter_map(|field| relation_attribute(field))
+        .filter(|attribute| relation_list_argument(attribute, "fields").is_some())
+        .count()
+        >= 2
+}
+
+fn relation_storage<'a>(
+    model: &'a Model,
+    relation: &Field,
+    schema: &'a Schema,
+) -> Option<(&'a Model, &'a Field, bool)> {
+    let target = schema
+        .models
+        .iter()
+        .find(|candidate| candidate.name == relation.field_type)?;
+    let current_attribute = relation_attribute(relation);
+    let current_name = current_attribute.and_then(relation_name);
+    let inverse = target.fields.iter().find(|candidate| {
+        candidate.field_type == model.name
+            && (target.name != model.name || candidate.name != relation.name)
+            && relation_attribute(candidate).and_then(relation_name) == current_name
+    })?;
+    let current_owner_attribute =
+        current_attribute.filter(|attribute| relation_list_argument(attribute, "fields").is_some());
+    let (owner, attribute, foreign_key_on_parent) = if let Some(attribute) = current_owner_attribute
+    {
+        (model, attribute, true)
+    } else {
+        let inverse_attribute = relation_attribute(inverse)?;
+        (
+            target,
+            relation_list_argument(inverse_attribute, "fields").map(|_| inverse_attribute)?,
+            false,
+        )
+    };
+    let foreign_key_name = *relation_list_argument(attribute, "fields")?.first()?;
+    let foreign_key = owner
+        .fields
+        .iter()
+        .find(|candidate| candidate.name == foreign_key_name)?;
+    Some((target, foreign_key, foreign_key_on_parent))
+}
+
+fn value_kind_expression(field: &Field, schema: &Schema) -> Option<String> {
+    let kind = match field.field_type.as_str() {
+        "Int" => "Int".to_owned(),
+        "BigInt" => "BigInt".to_owned(),
+        "Float" => "Float".to_owned(),
+        "Decimal" => "Decimal".to_owned(),
+        "Boolean" => "Boolean".to_owned(),
+        "String" => "String".to_owned(),
+        "DateTime" => "DateTime".to_owned(),
+        "Json" => "Json".to_owned(),
+        "Bytes" => "Bytes".to_owned(),
+        other
+            if schema
+                .enums
+                .iter()
+                .any(|enumeration| enumeration.name == other) =>
+        {
+            return Some(format!("::rustprisma::ValueKind::Enum({other:?})"));
+        }
+        _ => return None,
+    };
+    Some(format!("::rustprisma::ValueKind::{kind}"))
+}
+
+fn generate_include_types(model: &Model, schema: &Schema, model_type: &str) -> String {
+    let relations = model
+        .fields
+        .iter()
+        .filter(|field| is_relation(field, schema))
+        .collect::<Vec<_>>();
+    let mut source =
+        format!("    #[derive(Clone, Debug, Default)]\n    pub struct {model_type}Include {{\n");
+    for relation in &relations {
+        source.push_str(&format!(
+            "        include_{}: bool,\n",
+            rust_identifier(&snake_case(&relation.name))
+        ));
+    }
+    source.push_str("    }\n\n");
+    source.push_str(&format!(
+        "    impl {model_type}Include {{\n        pub fn new() -> Self {{ Self::default() }}\n"
+    ));
+    for relation in &relations {
+        let name = rust_identifier(&snake_case(&relation.name));
+        source.push_str(&format!(
+            "        pub fn {name}(mut self) -> Self {{ self.include_{name} = true; self }}\n"
+        ));
+    }
+    source.push_str("    }\n\n");
+    source.push_str(&format!(
+        "    #[derive(Clone, Debug)]\n    pub struct {model_type}WithRelations {{\n        pub {}: {model_type},\n",
+        rust_identifier(&snake_case(&model.name))
+    ));
+    for relation in &relations {
+        let target_type = pascal_case(&relation.field_type);
+        let rust_name = rust_identifier(&snake_case(&relation.name));
+        if relation.list {
+            source.push_str(&format!("        pub {rust_name}: Vec<{target_type}>,\n"));
+        } else {
+            source.push_str(&format!(
+                "        pub {rust_name}: Option<{target_type}>,\n"
+            ));
+        }
+    }
+    source.push_str("    }\n\n");
+    source.push_str(&format!(
+        "    impl ::rustprisma::RelationInclude<{model_type}> for {model_type}Include {{\n        type Output = {model_type}WithRelations;\n\n        fn load<'a>(\n            &'a self,\n            client: &'a ::rustprisma::Client,\n            records: Vec<{model_type}>,\n        ) -> ::std::pin::Pin<Box<dyn ::std::future::Future<Output = ::rustprisma::Result<Vec<Self::Output>>> + Send + 'a>> {{\n            Box::pin(async move {{\n                let mut included = records.iter().cloned().map(|record| {model_type}WithRelations {{\n                    {}: record,\n",
+        rust_identifier(&snake_case(&model.name))
+    ));
+    for relation in &relations {
+        let rust_name = rust_identifier(&snake_case(&relation.name));
+        source.push_str(&format!(
+            "                    {rust_name}: {},\n",
+            if relation.list { "Vec::new()" } else { "None" }
+        ));
+    }
+    source.push_str("                }).collect::<Vec<_>>();\n");
+    for relation in &relations {
+        if let Some(loader) = generate_relation_loader(model, relation, schema) {
+            source.push_str(&loader);
+        }
+    }
+    source.push_str("                Ok(included)\n            })\n        }\n    }\n");
+    source
+}
+
+fn generate_relation_loader(model: &Model, field: &Field, schema: &Schema) -> Option<String> {
+    let target = schema
+        .models
+        .iter()
+        .find(|candidate| candidate.name == field.field_type)?;
+    let current_attribute = relation_attribute(field);
+    let current_name = current_attribute.and_then(|attribute| relation_name(attribute));
+    let inverse = target.fields.iter().find(|candidate| {
+        candidate.field_type == model.name
+            && (target.name != model.name || candidate.name != field.name)
+            && relation_attribute(candidate).and_then(relation_name) == current_name
+    })?;
+    let inverse_attribute = relation_attribute(inverse);
+    let (owning_model, owning_attribute, owner_is_current) = if let Some(attribute) =
+        current_attribute.filter(|attribute| relation_list_argument(attribute, "fields").is_some())
+    {
+        (model, attribute, true)
+    } else {
+        let attribute = inverse_attribute
+            .filter(|attribute| relation_list_argument(attribute, "fields").is_some())?;
+        (target, attribute, false)
+    };
+    let local_name = relation_list_argument(owning_attribute, "fields")?
+        .into_iter()
+        .next()?;
+    let referenced_name = relation_list_argument(owning_attribute, "references")?
+        .into_iter()
+        .next()?;
+    let local_field = owning_model
+        .fields
+        .iter()
+        .find(|candidate| candidate.name == local_name)?;
+    let referenced_model = if owner_is_current { target } else { model };
+    let referenced_field = referenced_model
+        .fields
+        .iter()
+        .find(|candidate| candidate.name == referenced_name)?;
+    let target_module = snake_case(&target.name);
+    let target_type = pascal_case(&target.name);
+    let relation_name = rust_identifier(&snake_case(&field.name));
+    let include_name = format!("include_{relation_name}");
+    let table = map_value(&target.attributes, "@@map").unwrap_or_else(|| target.name.clone());
+    let columns = target
+        .fields
+        .iter()
+        .filter(|candidate| !is_relation(candidate, schema))
+        .map(|candidate| {
+            format!(
+                "{:?}",
+                map_value(&candidate.attributes, "map").unwrap_or_else(|| candidate.name.clone())
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let query_field = if owner_is_current {
+        referenced_field
+    } else {
+        local_field
+    };
+    let query_column = rust_identifier(&snake_case(&query_field.name));
+    let query_const = format!("super::super::{target_module}::{query_column}");
+    let parent_key = if owner_is_current {
+        local_field
+    } else {
+        referenced_field
+    };
+    let parent_key_name = rust_identifier(&snake_case(&parent_key.name));
+    let child_key = if owner_is_current {
+        referenced_field
+    } else {
+        local_field
+    };
+    let child_key_name = rust_identifier(&snake_case(&child_key.name));
+    let parent_key_value = if is_copy_scalar(parent_key) {
+        format!("record.{parent_key_name}")
+    } else {
+        format!("record.{parent_key_name}.clone()")
+    };
+    let query_ids = if parent_key.optional {
+        format!("records.iter().filter_map(|record| {parent_key_value}).collect::<Vec<_>>()")
+    } else {
+        format!("records.iter().map(|record| {parent_key_value}).collect::<Vec<_>>()")
+    };
+    let matching = if owner_is_current && parent_key.optional {
+        format!(
+            "record.{parent_key_name}.as_ref().and_then(|key| related.iter().find(|item| &item.{child_key_name} == key).cloned())"
+        )
+    } else if !owner_is_current && child_key.optional {
+        format!(
+            "related.iter().find(|item| item.{child_key_name}.as_ref().is_some_and(|key| key == &record.{parent_key_name})).cloned()"
+        )
+    } else {
+        format!(
+            "related.iter().find(|item| item.{child_key_name} == record.{parent_key_name}).cloned()"
+        )
+    };
+    let match_statement = if field.list {
+        if owner_is_current {
+            format!(
+                "included[index].{relation_name} = related.iter().filter(|item| item.{child_key_name} == record.{parent_key_name}).cloned().collect();"
+            )
+        } else if child_key.optional {
+            format!(
+                "included[index].{relation_name} = related.iter().filter(|item| item.{child_key_name}.as_ref().is_some_and(|key| key == &record.{parent_key_name})).cloned().collect();"
+            )
+        } else {
+            format!(
+                "included[index].{relation_name} = related.iter().filter(|item| item.{child_key_name} == record.{parent_key_name}).cloned().collect();"
+            )
+        }
+    } else {
+        format!("included[index].{relation_name} = {matching};")
+    };
+    Some(format!(
+        "                if self.{include_name} {{\n                    let keys = {query_ids};\n                    if !keys.is_empty() {{\n                        let related = client.model::<super::super::{target_module}::{target_type}>({table:?}, &[{columns}]).find_many().filter({query_const}.in_values(keys)).exec().await?;\n                        for (index, record) in records.iter().enumerate() {{\n                            {match_statement}\n                        }}\n                    }}\n                }}\n"
+    ))
+}
+
+fn is_copy_scalar(field: &Field) -> bool {
+    matches!(
+        field.field_type.as_str(),
+        "Int" | "BigInt" | "Float" | "Boolean"
+    )
+}
+
+fn relation_attribute(field: &Field) -> Option<&Attribute> {
+    field
+        .attributes
+        .iter()
+        .find(|attribute| attribute.name == "relation")
+}
+
+fn relation_name(attribute: &Attribute) -> Option<&str> {
+    attribute
+        .arguments
+        .iter()
+        .find(|argument| argument.name.as_deref() == Some("name"))
+        .or_else(|| {
+            attribute
+                .arguments
+                .iter()
+                .find(|argument| argument.name.is_none())
+        })
+        .and_then(|argument| match &argument.value {
+            Value::String(value) | Value::Identifier(value) => Some(value.as_str()),
+            _ => None,
+        })
+}
+
+fn relation_list_argument<'a>(attribute: &'a Attribute, name: &str) -> Option<Vec<&'a str>> {
+    let value = attribute
+        .arguments
+        .iter()
+        .find(|argument| argument.name.as_deref() == Some(name))?;
+    match &value.value {
+        Value::List(values) => Some(
+            values
+                .iter()
+                .filter_map(|value| match value {
+                    Value::Identifier(value) => Some(value.as_str()),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        _ => None,
+    }
 }
 
 fn rust_type(field: &Field, schema: &Schema) -> Option<String> {
@@ -444,6 +929,78 @@ model type {
 }
 "#;
 
+    const ENUM_SCHEMA: &str = r#"
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+enum Role {
+  USER
+  ADMIN
+}
+model Account {
+  id Int @id
+  role Role
+}
+"#;
+
+    const RELATION_SCHEMA: &str = r#"
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+model User {
+  id Int @id
+  posts Post[]
+}
+model Post {
+  id Int @id
+  authorId Int
+  author User @relation(fields: [authorId], references: [id])
+}
+"#;
+
+    const NAMED_RELATION_SCHEMA: &str = r#"
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+model User {
+  id Int @id
+  sent Message[] @relation("Sent")
+  received Message[] @relation("Received")
+}
+model Message {
+  id Int @id
+  senderId Int
+  receiverId Int
+  sender User @relation("Sent", fields: [senderId], references: [id])
+  receiver User @relation("Received", fields: [receiverId], references: [id])
+}
+"#;
+
+    const JOIN_MODEL_SCHEMA: &str = r#"
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+model User {
+  id Int @id
+  memberships Membership[]
+}
+model Role {
+  id Int @id
+  memberships Membership[]
+}
+model Membership {
+  id Int @id
+  userId Int
+  roleId Int
+  user User @relation(fields: [userId], references: [id])
+  role Role @relation(fields: [roleId], references: [id])
+}
+"#;
+
     #[test]
     fn generation_is_deterministic_and_escapes_rust_keywords() {
         let schema = parse_and_validate(SCHEMA, "schema.prisma").unwrap();
@@ -468,5 +1025,87 @@ model type {
             .next()
             .unwrap();
         assert!(!create.contains("created_at"));
+    }
+
+    #[test]
+    fn generated_enums_preserve_postgres_labels_from_the_schema() {
+        let schema = parse_and_validate(ENUM_SCHEMA, "schema.prisma").unwrap();
+        let files = generate(&schema, "schema.prisma").unwrap();
+        let role = &files["role.rs"];
+
+        assert!(role.contains("#[sqlx(type_name = \"Role\")]"));
+        assert!(role.contains("#[sqlx(rename = \"USER\")]\n    User,"));
+        assert!(role.contains("Self::User => \"USER\""));
+        assert!(role.contains("#[sqlx(rename = \"ADMIN\")]\n    Admin,"));
+        assert!(role.contains("Self::Admin => \"ADMIN\""));
+        assert!(!role.contains("rename_all = \"snake_case\""));
+    }
+
+    #[test]
+    fn generates_typed_include_loaders_for_both_sides_of_a_relation() {
+        let schema = parse_and_validate(RELATION_SCHEMA, "schema.prisma").unwrap();
+        let files = generate(&schema, "schema.prisma").unwrap();
+
+        let user = &files["user.rs"];
+        assert!(user.contains("pub struct UserInclude"));
+        assert!(user.contains("pub fn posts(mut self) -> Self"));
+        assert!(user.contains("pub posts: Vec<Post>"));
+        assert!(user.contains("post::author_id.in_values(keys)"));
+
+        let post = &files["post.rs"];
+        assert!(post.contains("pub author: Option<User>"));
+        assert!(post.contains("user::id.in_values(keys)"));
+    }
+
+    #[test]
+    fn generates_nested_write_metadata_for_both_relation_sides() {
+        let schema = parse_and_validate(RELATION_SCHEMA, "schema.prisma").unwrap();
+        let files = generate(&schema, "schema.prisma").unwrap();
+        let user = &files["user.rs"];
+        let post = &files["post.rs"];
+
+        assert!(user.contains("foreign_key_column: \"authorId\""));
+        assert!(user.contains("foreign_key_on_parent: false"));
+        assert!(post.contains("foreign_key_column: \"authorId\""));
+        assert!(post.contains("foreign_key_on_parent: true"));
+        assert!(post.contains("pub struct PostNestedCreateData"));
+        let nested_create = post
+            .split("pub struct PostNestedCreateData")
+            .nth(1)
+            .unwrap()
+            .split('}')
+            .next()
+            .unwrap();
+        assert!(!nested_create.contains("author_id"));
+        assert!(user.contains("PostNestedWrite::Connect(id)"));
+        assert!(user.contains("PostNestedWrite::Disconnect(id)"));
+        assert!(user.contains("PostNestedWrite::Update"));
+        assert!(user.contains("PostNestedWrite::Delete(id)"));
+    }
+
+    #[test]
+    fn generates_named_relations_and_deduplicates_model_imports() {
+        let schema = parse_and_validate(NAMED_RELATION_SCHEMA, "schema.prisma").unwrap();
+        let files = generate(&schema, "schema.prisma").unwrap();
+        let user = &files["user.rs"];
+        let message = &files["message.rs"];
+
+        assert!(user.contains("message::sender_id.in_values(keys)"));
+        assert!(user.contains("message::receiver_id.in_values(keys)"));
+        assert_eq!(message.matches("use super::super::user::User;").count(), 1);
+    }
+
+    #[test]
+    fn generates_include_loaders_for_explicit_join_models() {
+        let schema = parse_and_validate(JOIN_MODEL_SCHEMA, "schema.prisma").unwrap();
+        let files = generate(&schema, "schema.prisma").unwrap();
+
+        assert!(files["user.rs"].contains("pub memberships: Vec<Membership>"));
+        assert!(files["role.rs"].contains("pub memberships: Vec<Membership>"));
+        assert!(files["user.rs"].contains("join_model: true"));
+        assert!(files["role.rs"].contains("join_model: true"));
+        let membership = &files["membership.rs"];
+        assert!(membership.contains("pub user: Option<User>"));
+        assert!(membership.contains("pub role: Option<Role>"));
     }
 }
