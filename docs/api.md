@@ -48,6 +48,32 @@ let users = db
 
 The result is `Vec<UserWithRelations>`; each item contains the base record in `.user` and the selected relation in `.posts`. Each selected relation is loaded in a batched query. Explicit join models can be included as ordinary one-to-many relations; include does not yet recursively load through the join model.
 
+## Nested writes
+
+Generated model clients expose `create_with_relations` and `update_with_relations`. Build relation operations with the generated nested-write types; all parent and related-record changes execute in one PostgreSQL transaction and roll back together if any operation fails:
+
+```rust,ignore
+let relations = generated::user::UserNestedWrites::new().posts(
+    generated::post::PostNestedWrite::Create(generated::post::PostNestedCreate::new(
+        generated::post::PostNestedCreateData {
+            title: "Nested post".to_owned(),
+        },
+    )),
+);
+let user = db
+    .user()
+    .create_with_relations(
+        generated::user::UserNestedCreateData {
+            email: "dev@example.com".to_owned(),
+            name: None,
+        },
+        relations,
+    )
+    .await?;
+```
+
+Relation operations support `Create`, `Connect`, `Disconnect`, `Update`, and `Delete`. Disconnect removes only the relation and is rejected for required foreign keys; list-side disconnect needs the related record ID. A many-to-many association can be written through an explicit join model using nested operations on each side.
+
 ## CRUD
 
 Generated model clients provide `find_unique` by primary key, `find_first`, `find_many`, `count`, `create`, `create_many`, `update`, `update_many`, `delete`, and `delete_many`. Bulk update/delete require an explicit typed `Filter`; empty bulk inserts return zero, and an empty update payload is a no-op. Update payload fields are optional; nullable fields use nested `Option` so callers can distinguish “unchanged” from “set to NULL”.
@@ -56,4 +82,4 @@ All fallible database operations return `rustprisma::Result<T>`. SQLx errors rem
 
 ## Current boundaries
 
-This MVP supports only PostgreSQL. It does not generate migrations or introspection, implement nested writes/transactions, or support composite relation keys and composite primary keys. Relations are read-only through one-hop eager loading; explicit join models are not flattened into direct many-to-many fields. See `README.md` and `schema.md` for the supported DSL subset.
+This MVP supports only PostgreSQL. It does not generate migrations or introspection, or support composite relation keys and composite primary keys. Eager loading remains one hop; explicit join models are not flattened into direct many-to-many fields. See `README.md` and `schema.md` for the supported DSL subset.
