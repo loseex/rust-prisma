@@ -17,6 +17,10 @@ let db = generated::PrismaClient::connect(
 
 The generated client's `connect` applies every embedded migration not recorded in the database before returning. Migration versions and SHA-256 checksums are recorded in `_rustprisma_migrations`; the runner serializes concurrent startups with a PostgreSQL advisory lock and applies each migration transactionally. The lower-level `Client::connect` has no generated schema history and does not apply migrations.
 
+## Schema introspection
+
+The CLI command `rustprisma introspect --schema <PATH>` reads catalog metadata from PostgreSQL's current schema in a read-only transaction. It replaces that file's models and enums after successful generation and validation, while preserving the generator and datasource blocks. It does not modify database objects; supported catalog objects and current limits are described in the [usage guide](usage.md#start-from-an-existing-database).
+
 ## Queries
 
 Generated field constants carry Rust types and SQL column names. A query is composed before `exec().await`:
@@ -84,4 +88,4 @@ All fallible database operations return `rustprisma::Result<T>`. SQLx errors rem
 
 ## Current boundaries
 
-This MVP supports only PostgreSQL. It does not provide database introspection or support composite relation keys and composite primary keys. Destructive schema changes require `rustprisma migrate --force`; unsupported transformations require a manual migration. Existing databases with untracked application objects are rejected rather than adopted automatically. Eager loading remains one hop; explicit join models are not flattened into direct many-to-many fields. See `README.md` and `schema.md` for the supported DSL subset.
+This MVP supports only PostgreSQL. Introspection supports a catalog subset and rejects composite keys, unsupported types/defaults, and cross-schema foreign keys. Composite relation keys and composite primary keys are not supported. Destructive schema changes require `rustprisma migrate --force`; unsupported transformations require a manual migration. Existing databases with untracked application objects are rejected rather than adopted automatically. Eager loading remains one hop; explicit join models are not flattened into direct many-to-many fields. See `README.md` and `schema.md` for the supported DSL subset.

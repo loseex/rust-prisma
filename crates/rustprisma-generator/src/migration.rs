@@ -679,6 +679,7 @@ fn sql_type(field: &Field, enum_names: &BTreeSet<&str>) -> Result<String, String
         "Boolean" => "BOOLEAN".to_owned(),
         "String" => "TEXT".to_owned(),
         "DateTime" => "TIMESTAMPTZ".to_owned(),
+        "LocalDateTime" => "TIMESTAMP WITHOUT TIME ZONE".to_owned(),
         "Json" => "JSONB".to_owned(),
         "Bytes" => "BYTEA".to_owned(),
         enumeration if enum_names.contains(enumeration) => quote_identifier(enumeration),
@@ -691,9 +692,11 @@ fn default_expression(
     field: &Field,
     enum_values: &BTreeMap<&str, &[String]>,
 ) -> Result<Option<String>, String> {
-    if has_attribute(field, "updatedAt") && field.field_type != "DateTime" {
+    if has_attribute(field, "updatedAt")
+        && !matches!(field.field_type.as_str(), "DateTime" | "LocalDateTime")
+    {
         return Err(format!(
-            "`@updatedAt` on `{}` requires a DateTime field",
+            "`@updatedAt` on `{}` requires a date-time field",
             field.name
         ));
     }
@@ -720,7 +723,7 @@ fn default_expression(
         Value::String(value)
             if matches!(
                 field.field_type.as_str(),
-                "String" | "DateTime" | "Json" | "Bytes"
+                "String" | "DateTime" | "LocalDateTime" | "Json" | "Bytes"
             ) =>
         {
             Ok(Some(quote_literal(value)))
@@ -796,9 +799,11 @@ fn default_expression(
             }
             match name.as_str() {
                 "autoincrement" => Ok(None),
-                "now" if field.field_type == "DateTime" => Ok(Some("CURRENT_TIMESTAMP".to_owned())),
+                "now" if matches!(field.field_type.as_str(), "DateTime" | "LocalDateTime") => {
+                    Ok(Some("CURRENT_TIMESTAMP".to_owned()))
+                }
                 "now" => Err(format!(
-                    "`now()` requires a DateTime field, not `{}`",
+                    "`now()` requires a date-time field, not `{}`",
                     field.field_type
                 )),
                 "uuid" if field.field_type == "String" => {
@@ -1039,6 +1044,23 @@ model Post {
     }
 
     #[test]
+    fn local_datetime_fields_use_timestamp_without_time_zone() {
+        let schema = parse_and_validate(
+            &BASE_SCHEMA.replace(
+                "  title String\n",
+                "  title String\n  createdAt LocalDateTime @default(now())\n",
+            ),
+            "schema.prisma",
+        )
+        .unwrap();
+        let plan = plan_migration(None, &schema, "schema.prisma").unwrap();
+
+        assert!(plan.sql.contains(
+            "\"createdAt\" TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP"
+        ));
+    }
+
+    #[test]
     fn additive_column_and_enum_changes_are_non_destructive() {
         let previous = parse_and_validate(BASE_SCHEMA, "schema.prisma").unwrap();
         let current = parse_and_validate(
@@ -1126,7 +1148,7 @@ model Item {
 
         let errors = plan_migration(None, &schema, "schema.prisma").unwrap_err();
 
-        assert!(errors[0].message.contains("requires a DateTime field"));
+        assert!(errors[0].message.contains("requires a date-time field"));
     }
 
     #[test]

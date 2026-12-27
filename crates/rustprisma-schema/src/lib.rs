@@ -1156,6 +1156,7 @@ fn is_scalar(value: &str) -> bool {
             | "Boolean"
             | "String"
             | "DateTime"
+            | "LocalDateTime"
             | "Json"
             | "Bytes"
     )

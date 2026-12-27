@@ -13,6 +13,8 @@ use rustprisma::{
     generate_with_migrations, parse_and_validate, plan_migration,
 };
 
+mod introspection;
+
 const DEFAULT_SCHEMA: &str = "prisma/schema.prisma";
 const MIGRATIONS_DIRECTORY: &str = "migrations";
 const DESTRUCTIVE_MARKER: &str = "-- rustprisma:destructive\n";
@@ -39,6 +41,13 @@ async fn execute(arguments: Vec<OsString>) -> Result<(), String> {
         return Ok(());
     }
 
+    if options.force && options.command.as_deref() != Some("migrate") {
+        return Err("`--force` is only supported by the `migrate` command".to_owned());
+    }
+    if options.command.as_deref() == Some("introspect") {
+        return introspect(&options).await;
+    }
+
     let source = fs::read_to_string(&options.schema)
         .map_err(|error| format!("cannot read {}: {error}", options.schema.display()))?;
     let schema =
@@ -49,10 +58,6 @@ async fn execute(arguments: Vec<OsString>) -> Result<(), String> {
                 .collect::<Vec<_>>()
                 .join("\n")
         })?;
-
-    if options.force && options.command.as_deref() != Some("migrate") {
-        return Err("`--force` is only supported by the `migrate` command".to_owned());
-    }
 
     match options.command.as_deref() {
         Some("validate") => {
@@ -88,10 +93,70 @@ async fn execute(arguments: Vec<OsString>) -> Result<(), String> {
             Ok(())
         }
         Some("migrate") => migrate(&options, &schema, &source).await,
-        _ => {
-            Err("expected a command: `validate`, `generate`, or `migrate` (see --help)".to_owned())
-        }
+        _ => Err(
+            "expected a command: `validate`, `generate`, `migrate`, or `introspect` (see --help)"
+                .to_owned(),
+        ),
     }
+}
+
+async fn introspect(options: &Options) -> Result<(), String> {
+    if options.output.is_some() {
+        return Err(
+            "`--output` is not used by `introspect`; the schema is updated in place".to_owned(),
+        );
+    }
+    let source = fs::read_to_string(&options.schema)
+        .map_err(|error| format!("cannot read {}: {error}", options.schema.display()))?;
+    let schema = rustprisma::parse(&source, options.schema.display().to_string())
+        .map_err(|error| error.to_string())?;
+    let generated = introspection::introspect(&schema).await?;
+    parse_and_validate(&generated, options.schema.display().to_string()).map_err(|errors| {
+        errors
+            .into_iter()
+            .map(|error| error.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    })?;
+    write_schema(&options.schema, &generated)?;
+    println!(
+        "Introspected PostgreSQL schema into {}",
+        options.schema.display()
+    );
+    Ok(())
+}
+
+fn write_schema(path: &Path, contents: &str) -> Result<(), String> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| format!("schema path has no file name: {}", path.display()))?
+        .to_string_lossy();
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temporary = parent.join(format!(
+        ".{file_name}.rustprisma-{}-{nonce}.tmp",
+        std::process::id()
+    ));
+    let backup = parent.join(format!(
+        ".{file_name}.rustprisma-{}-{nonce}.bak",
+        std::process::id()
+    ));
+    fs::write(&temporary, contents)
+        .map_err(|error| format!("cannot stage introspected schema: {error}"))?;
+    if let Err(error) = fs::rename(path, &backup) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("cannot preserve existing schema file: {error}"));
+    }
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::rename(&backup, path);
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("cannot replace schema file: {error}"));
+    }
+    fs::remove_file(&backup)
+        .map_err(|error| format!("schema was updated but backup could not be removed: {error}"))
 }
 
 struct Options {
@@ -593,7 +658,7 @@ fn rollback(committed: &[(PathBuf, Option<PathBuf>)]) {
 
 fn print_help() {
     println!(
-        "rustprisma {}\n\nUSAGE:\n    rustprisma <COMMAND> [OPTIONS]\n\nCOMMANDS:\n    validate    Parse and validate a schema\n    generate    Generate Rust source from a schema and embed migrations\n    migrate     Create and apply a versioned PostgreSQL migration\n\nOPTIONS:\n    --schema <PATH>   Schema path (default: {DEFAULT_SCHEMA})\n    --output <PATH>   Generated output directory\n    --force           Allow destructive SQL for `migrate`\n    --verbose         List generated files\n    -h, --help        Print help\n    -V, --version     Print version",
+        "rustprisma {}\n\nUSAGE:\n    rustprisma <COMMAND> [OPTIONS]\n\nCOMMANDS:\n    validate    Parse and validate a schema\n    generate    Generate Rust source from a schema and embed migrations\n    migrate     Create and apply a versioned PostgreSQL migration\n    introspect  Read PostgreSQL schema into the schema file (read-only)\n\nOPTIONS:\n    --schema <PATH>   Schema path (default: {DEFAULT_SCHEMA})\n    --output <PATH>   Generated output directory\n    --force           Allow destructive SQL for `migrate`\n    --verbose         List generated files\n    -h, --help        Print help\n    -V, --version     Print version",
         env!("CARGO_PKG_VERSION")
     );
 }

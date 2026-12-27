@@ -18,7 +18,7 @@ sqlx = { version = "0.8.6", default-features = false, features = ["chrono", "jso
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
-Generated code refers directly to the `sqlx` crate for PostgreSQL row and enum derives. If the schema uses `DateTime`, `Decimal`, or `Json` fields, also add direct dependencies on `chrono`, `rust_decimal`, or `serde_json`, respectively; generated fields reference those crate names. For example, add only the entries matching the scalar types in your schema:
+Generated code refers directly to the `sqlx` crate for PostgreSQL row and enum derives. If the schema uses `DateTime` or `LocalDateTime`, add a direct dependency on `chrono`; `Decimal` and `Json` fields also require direct dependencies on `rust_decimal` and `serde_json`, respectively. Generated fields reference those crate names. For example, add only the entries matching the scalar types in your schema:
 
 ```toml
 chrono = { version = "0.4", features = ["serde"] }
@@ -89,11 +89,23 @@ rustprisma generate --schema prisma/schema.prisma
 
 `rustprisma migrate` creates a versioned migration and schema snapshot under `prisma/migrations`, applies pending migrations to the configured database, and refreshes the generated Rust source. `generate` also embeds the migration history in `src/generated/mod.rs` without connecting to PostgreSQL. Keep generated files and migration directories under source control; do not edit generated Rust files by hand.
 
+### Start from an existing database
+
+If the database already defines the schema, keep the `generator` and `datasource` blocks in `prisma/schema.prisma` and run:
+
+```text
+rustprisma introspect --schema prisma/schema.prisma
+```
+
+The command resolves `url = env("NAME")` from the process environment (and optionally `.env` in the current working directory), reads PostgreSQL's current schema in a read-only transaction, then replaces the file's models and enums while preserving its generator/datasource properties. Review the result, then run `validate` and `generate`. Introspection does not create, alter, or otherwise write to the database, and it does not create a migration-history baseline; pending embedded migrations remain subject to the normal untracked-database safety check.
+
 ## Prepare PostgreSQL
 
 `rustprisma migrate` uses the latest saved schema snapshot as the previous version and generates SQL for the current schema. It creates tables, columns, PostgreSQL enums, primary/unique/foreign-key constraints, and supported defaults. Each migration runs transactionally and is recorded with a version and SHA-256 checksum. Generated `PrismaClient::connect` automatically applies any embedded migrations not yet recorded, so deploy the updated generated source and migration files together.
 
 The migrator will not adopt a database that already contains application tables or enum types without a RustPrisma migration history; it stops without changing those objects. Start with an empty schema, or establish a migration baseline separately before using automatic migration startup. Destructive diffs such as dropping models/fields, changing types, or tightening nullability are blocked unless explicitly authorized with `rustprisma migrate --force`. The flag does not bypass the untracked-database safety check. Removing enum labels, changing identity generation, adding a required column without a default/backfill, and `cuid()` defaults need a manual migration.
+
+Introspection reads base tables, scalar columns, PostgreSQL enums, primary/unique constraints, and supported foreign keys in the connection's current schema. Tables must have one scalar primary key; composite keys, unsupported column types/default expressions, foreign keys to another schema, views, and non-unique indexes are not represented and may cause the command to fail or be omitted. The command replaces schema contents only after the collected output parses and validates successfully.
 
 Put the connection string in the process environment, or in a local `.env` file in the process working directory:
 
@@ -144,4 +156,4 @@ The base record is available as `user.user`, and an included relation is availab
 
 ## Supported scope
 
-RustPrisma supports typed CRUD and queries, one-hop `include`, transactional nested relation writes, and versioned PostgreSQL migrations. Many-to-many associations use an explicit join model; they are not exposed as direct, flattened relation fields. Composite primary keys, composite relation keys, introspection, and non-PostgreSQL providers are not supported. See the [schema reference](schema.md) for the accepted DSL and constraints.
+RustPrisma supports typed CRUD and queries, one-hop `include`, transactional nested relation writes, versioned PostgreSQL migrations, and read-only PostgreSQL introspection for the supported catalog subset. Many-to-many associations use an explicit join model; they are not exposed as direct, flattened relation fields. Composite primary keys, composite relation keys, and non-PostgreSQL providers are not supported. See the [schema reference](schema.md) for the accepted DSL and constraints.

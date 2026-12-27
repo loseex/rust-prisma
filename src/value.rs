@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use rust_decimal::Decimal;
 use serde_json::Value as JsonValue;
 
@@ -11,6 +11,7 @@ pub enum ValueKind {
     Boolean,
     String,
     DateTime,
+    LocalDateTime,
     Json,
     Bytes,
     Enum(&'static str),
@@ -26,6 +27,7 @@ pub enum Value {
     Boolean(bool),
     String(String),
     DateTime(DateTime<Utc>),
+    LocalDateTime(NaiveDateTime),
     Json(JsonValue),
     Bytes(Vec<u8>),
     Enum {
@@ -117,6 +119,14 @@ impl IntoValue for DateTime<Utc> {
 
     fn into_value(self) -> Value {
         Value::DateTime(self)
+    }
+}
+
+impl IntoValue for NaiveDateTime {
+    const KIND: ValueKind = ValueKind::LocalDateTime;
+
+    fn into_value(self) -> Value {
+        Value::LocalDateTime(self)
     }
 }
 
