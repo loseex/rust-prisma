@@ -1,6 +1,6 @@
 # Using RustPrisma in an application
 
-This guide covers adding RustPrisma to an existing Cargo project, validating a schema, generating its Rust client, and connecting to PostgreSQL. RustPrisma currently targets PostgreSQL and does not create or migrate database objects.
+This guide covers adding RustPrisma to an existing Cargo project, validating a schema, creating and applying versioned PostgreSQL migrations, and connecting to the generated client.
 
 ## Requirements
 
@@ -80,24 +80,34 @@ model Post {
 }
 ```
 
-The configured output path is resolved relative to the schema file's directory. With this layout it generates modules under `src/generated`. Validate and generate after changing the schema:
+The configured output path is resolved relative to the schema file's directory. With this layout it generates modules under `src/generated`. Validate the schema and generate the Rust client:
 
 ```text
 rustprisma validate --schema prisma/schema.prisma
 rustprisma generate --schema prisma/schema.prisma
 ```
 
-The generator writes ordinary Rust source, including `src/generated/mod.rs`. Keep generated files under source control if desired, but do not edit them by hand; regenerate after schema changes.
+`rustprisma migrate` creates a versioned migration and schema snapshot under `prisma/migrations`, applies pending migrations to the configured database, and refreshes the generated Rust source. `generate` also embeds the migration history in `src/generated/mod.rs` without connecting to PostgreSQL. Keep generated files and migration directories under source control; do not edit generated Rust files by hand.
 
 ## Prepare PostgreSQL
 
-RustPrisma does not generate migrations or create tables, indexes, or enum types. Create and update database objects using your migration tool or SQL before running the application. Field `@map`/model `@@map` names and PostgreSQL column types must match the generated schema. PostgreSQL enum types must already exist and use the schema's exact enum labels.
+`rustprisma migrate` uses the latest saved schema snapshot as the previous version and generates SQL for the current schema. It creates tables, columns, PostgreSQL enums, primary/unique/foreign-key constraints, and supported defaults. Each migration runs transactionally and is recorded with a version and SHA-256 checksum. Generated `PrismaClient::connect` automatically applies any embedded migrations not yet recorded, so deploy the updated generated source and migration files together.
+
+The migrator will not adopt a database that already contains application tables or enum types without a RustPrisma migration history; it stops without changing those objects. Start with an empty schema, or establish a migration baseline separately before using automatic migration startup. Destructive diffs such as dropping models/fields, changing types, or tightening nullability are blocked unless explicitly authorized with `rustprisma migrate --force`. The flag does not bypass the untracked-database safety check. Removing enum labels, changing identity generation, adding a required column without a default/backfill, and `cuid()` defaults need a manual migration.
 
 Put the connection string in the process environment, or in a local `.env` file in the process working directory:
 
 ```dotenv
 DATABASE_URL=postgres://postgres:password@localhost:5432/app_db
 ```
+
+Run the migration command from the application directory, where it can read `DATABASE_URL`:
+
+```text
+rustprisma migrate --schema prisma/schema.prisma
+```
+
+This creates and applies the initial migration on an empty schema, then regenerates the client with its migration history embedded.
 
 Do not commit `.env` or credentials. `Config::from_env("DATABASE_URL")` optionally loads `.env`; alternatively, construct `Config` with a URL from your own configuration system. Connection pool limits and timeouts are configurable; see the [API reference](api.md#connection).
 
@@ -130,8 +140,8 @@ async fn main() -> Result<()> {
 }
 ```
 
-The base record is available as `user.user`, and an included relation is available under its schema field name (`user.posts` here). The include loader batches related-record queries and currently supports one level. See the [API reference](api.md) for filters, CRUD, and transactional nested relation writes.
+The base record is available as `user.user`, and an included relation is available under its schema field name (`user.posts` here). The include loader batches related-record queries and currently supports one level. Migrations are complete before `PrismaClient::connect` returns. See the [API reference](api.md) for filters, CRUD, and transactional nested relation writes.
 
 ## Supported scope
 
-RustPrisma supports typed CRUD and queries, one-hop `include`, and transactional nested relation writes for supported one-to-one and one-to-many relations. Many-to-many associations use an explicit join model; they are not exposed as direct, flattened relation fields. Composite primary keys, composite relation keys, migrations, introspection, and non-PostgreSQL providers are not supported. See the [schema reference](schema.md) for the accepted DSL and constraints.
+RustPrisma supports typed CRUD and queries, one-hop `include`, transactional nested relation writes, and versioned PostgreSQL migrations. Many-to-many associations use an explicit join model; they are not exposed as direct, flattened relation fields. Composite primary keys, composite relation keys, introspection, and non-PostgreSQL providers are not supported. See the [schema reference](schema.md) for the accepted DSL and constraints.

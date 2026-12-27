@@ -2,11 +2,23 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rustprisma_schema::{Attribute, Diagnostic, Enum, Field, Model, Schema, Span, Value, validate};
 
+mod migration;
+
+pub use migration::{MigrationPlan, MigrationSource, plan_migration};
+
 pub type GeneratedFiles = BTreeMap<String, String>;
 
 pub fn generate(
     schema: &Schema,
     file: impl Into<String>,
+) -> Result<GeneratedFiles, Vec<Diagnostic>> {
+    generate_with_migrations(schema, file, &[])
+}
+
+pub fn generate_with_migrations(
+    schema: &Schema,
+    file: impl Into<String>,
+    migrations: &[MigrationSource],
 ) -> Result<GeneratedFiles, Vec<Diagnostic>> {
     let file = file.into();
     validate(schema, file.clone())?;
@@ -28,7 +40,16 @@ pub fn generate(
         module.push_str(&format!("pub mod {name};\n"));
         files.insert(format!("{name}.rs"), generate_model(model, schema));
     }
-    module.push_str("\n#[derive(Clone)]\npub struct PrismaClient {\n    inner: ::rustprisma::Client,\n}\n\nimpl PrismaClient {\n    pub async fn connect(config: ::rustprisma::Config) -> ::rustprisma::Result<Self> {\n        Ok(Self { inner: ::rustprisma::Client::connect(config).await? })\n    }\n\n    pub fn from_client(inner: ::rustprisma::Client) -> Self {\n        Self { inner }\n    }\n\n    pub fn inner(&self) -> &::rustprisma::Client {\n        &self.inner\n    }\n\n    pub async fn close(&self) {\n        self.inner.close().await;\n    }\n\n");
+    module.push_str("\npub const MIGRATIONS: &[::rustprisma::Migration] = &[\n");
+    for migration in migrations {
+        module.push_str(&format!(
+            "    ::rustprisma::Migration::new({:?}, {:?}, {}),\n",
+            migration.version, migration.sql, migration.destructive
+        ));
+    }
+    module.push_str(
+        "];\n\n#[derive(Clone)]\npub struct PrismaClient {\n    inner: ::rustprisma::Client,\n}\n\nimpl PrismaClient {\n    pub async fn connect(config: ::rustprisma::Config) -> ::rustprisma::Result<Self> {\n        Ok(Self { inner: ::rustprisma::Client::connect_with_migrations(config, MIGRATIONS).await? })\n    }\n\n    pub fn from_client(inner: ::rustprisma::Client) -> Self {\n        Self { inner }\n    }\n\n    pub fn inner(&self) -> &::rustprisma::Client {\n        &self.inner\n    }\n\n    pub async fn close(&self) {\n        self.inner.close().await;\n    }\n\n",
+    );
     for model in &schema.models {
         let name = snake_case(&model.name);
         let client_type = format!("{}Client", pascal_case(&model.name));
@@ -914,7 +935,7 @@ fn validate_generated_names(schema: &Schema, file: &str) -> Result<(), Vec<Diagn
 
 #[cfg(test)]
 mod tests {
-    use super::generate;
+    use super::{MigrationSource, generate, generate_with_migrations};
     use rustprisma_schema::parse_and_validate;
 
     const SCHEMA: &str = r#"
@@ -1039,6 +1060,23 @@ model Membership {
         assert!(role.contains("#[sqlx(rename = \"ADMIN\")]\n    Admin,"));
         assert!(role.contains("Self::Admin => \"ADMIN\""));
         assert!(!role.contains("rename_all = \"snake_case\""));
+    }
+
+    #[test]
+    fn generated_client_embeds_migrations_and_runs_them_during_connect() {
+        let schema = parse_and_validate(SCHEMA, "schema.prisma").unwrap();
+        let migration = MigrationSource {
+            version: "0001_init".to_owned(),
+            sql: "CREATE TABLE \"type\" (\"id\" INTEGER NOT NULL);".to_owned(),
+            destructive: false,
+        };
+
+        let generated = generate_with_migrations(&schema, "schema.prisma", &[migration]).unwrap();
+        let module = &generated["mod.rs"];
+
+        assert!(module.contains("MIGRATIONS: &[::rustprisma::Migration]"));
+        assert!(module.contains("Migration::new(\"0001_init\""));
+        assert!(module.contains("Client::connect_with_migrations(config, MIGRATIONS)"));
     }
 
     #[test]
