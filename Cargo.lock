@@ -1034,6 +1034,7 @@ dependencies = [
  "rustprisma-generator",
  "rustprisma-schema",
  "serde_json",
+ "sha2",
  "sqlx",
  "thiserror",
  "tokio",
@@ -1095,6 +1096,7 @@ name = "rustprisma-cli"
 version = "0.1.0"
 dependencies = [
  "rust-prisma",
+ "tokio",
 ]
 
 [[package]]

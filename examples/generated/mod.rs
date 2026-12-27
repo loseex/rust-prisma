@@ -4,6 +4,8 @@ pub mod post;
 pub mod role;
 pub mod user;
 
+pub const MIGRATIONS: &[::rustprisma::Migration] = &[];
+
 #[derive(Clone)]
 pub struct PrismaClient {
     inner: ::rustprisma::Client,
@@ -12,7 +14,7 @@ pub struct PrismaClient {
 impl PrismaClient {
     pub async fn connect(config: ::rustprisma::Config) -> ::rustprisma::Result<Self> {
         Ok(Self {
-            inner: ::rustprisma::Client::connect(config).await?,
+            inner: ::rustprisma::Client::connect_with_migrations(config, MIGRATIONS).await?,
         })
     }
 
