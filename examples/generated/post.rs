@@ -221,7 +221,7 @@ mod model {
                     ::rustprisma::ValueKind::Int,
                     data.into_fields(),
                     relations.into_relation_writes(),
-                    |record| ::rustprisma::IntoValue::into_value(record.id.clone()),
+                    |record| ::rustprisma::IntoValue::into_value(record.id),
                 )
                 .await
         }
@@ -324,7 +324,7 @@ mod model {
                 if self.include_author {
                     let keys = records
                         .iter()
-                        .map(|record| record.author_id.clone())
+                        .map(|record| record.author_id)
                         .collect::<Vec<_>>();
                     if !keys.is_empty() {
                         let related = client

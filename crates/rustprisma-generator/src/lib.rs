@@ -162,6 +162,11 @@ fn generate_model(model: &Model, schema: &Schema) -> String {
             let column = map_value(&id.attributes, "map").unwrap_or_else(|| id.name.clone());
             let id_kind = value_kind_expression(id, schema).unwrap();
             let id_name = rust_identifier(&snake_case(&id.name));
+            let id_value = if is_copy_scalar(id) {
+                format!("record.{id_name}")
+            } else {
+                format!("record.{id_name}.clone()")
+            };
             source.push_str(&format!(
                 "    pub struct {model_type}Client<'a> {{\n        inner: ::rustprisma::ModelClient<'a, {model_type}>,\n    }}\n\n    impl<'a> {model_type}Client<'a> {{\n        #[doc(hidden)]\n        pub fn new(inner: ::rustprisma::ModelClient<'a, {model_type}>) -> Self {{\n            Self {{ inner }}\n        }}\n\n        pub fn find_many(&self) -> ::rustprisma::FindManyQuery<'a, {model_type}> {{\n            self.inner.find_many()\n        }}\n\n        pub fn find_first(&self) -> ::rustprisma::FindFirstQuery<'a, {model_type}> {{\n            self.inner.find_first()\n        }}\n\n        pub async fn count(&self) -> ::rustprisma::Result<i64> {{\n            self.inner.count().await\n        }}\n"
             ));
@@ -172,7 +177,7 @@ fn generate_model(model: &Model, schema: &Schema) -> String {
                 "        pub async fn create(&self, data: {model_type}Create) -> ::rustprisma::Result<{model_type}> {{\n            self.inner.create_record(data.into_fields()).await\n        }}\n"
             ));
             source.push_str(&format!(
-                "        pub async fn create_with_relations(&self, data: {model_type}NestedCreateData, relations: {model_type}NestedWrites) -> ::rustprisma::Result<{model_type}> {{\n            self.inner.create_with_relations({column:?}, {id_kind}, data.into_fields(), relations.into_relation_writes(), |record| ::rustprisma::IntoValue::into_value(record.{id_name}.clone())).await\n        }}\n"
+                "        pub async fn create_with_relations(&self, data: {model_type}NestedCreateData, relations: {model_type}NestedWrites) -> ::rustprisma::Result<{model_type}> {{\n            self.inner.create_with_relations({column:?}, {id_kind}, data.into_fields(), relations.into_relation_writes(), |record| ::rustprisma::IntoValue::into_value({id_value})).await\n        }}\n"
             ));
             source.push_str(&format!(
                 "        pub async fn create_many(&self, data: impl IntoIterator<Item = {model_type}Create>) -> ::rustprisma::Result<u64> {{\n            let rows = data.into_iter().map({model_type}Create::into_fields).collect();\n            self.inner.create_many_records(rows).await\n        }}\n"
@@ -625,12 +630,15 @@ fn generate_relation_loader(model: &Model, field: &Field, schema: &Schema) -> Op
         local_field
     };
     let child_key_name = rust_identifier(&snake_case(&child_key.name));
-    let query_ids = if parent_key.optional {
-        format!(
-            "records.iter().filter_map(|record| record.{parent_key_name}.clone()).collect::<Vec<_>>()"
-        )
+    let parent_key_value = if is_copy_scalar(parent_key) {
+        format!("record.{parent_key_name}")
     } else {
-        format!("records.iter().map(|record| record.{parent_key_name}.clone()).collect::<Vec<_>>()")
+        format!("record.{parent_key_name}.clone()")
+    };
+    let query_ids = if parent_key.optional {
+        format!("records.iter().filter_map(|record| {parent_key_value}).collect::<Vec<_>>()")
+    } else {
+        format!("records.iter().map(|record| {parent_key_value}).collect::<Vec<_>>()")
     };
     let matching = if owner_is_current && parent_key.optional {
         format!(
@@ -665,6 +673,13 @@ fn generate_relation_loader(model: &Model, field: &Field, schema: &Schema) -> Op
     Some(format!(
         "                if self.{include_name} {{\n                    let keys = {query_ids};\n                    if !keys.is_empty() {{\n                        let related = client.model::<super::super::{target_module}::{target_type}>({table:?}, &[{columns}]).find_many().filter({query_const}.in_values(keys)).exec().await?;\n                        for (index, record) in records.iter().enumerate() {{\n                            {match_statement}\n                        }}\n                    }}\n                }}\n"
     ))
+}
+
+fn is_copy_scalar(field: &Field) -> bool {
+    matches!(
+        field.field_type.as_str(),
+        "Int" | "BigInt" | "Float" | "Boolean"
+    )
 }
 
 fn relation_attribute(field: &Field) -> Option<&Attribute> {

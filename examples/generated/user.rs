@@ -232,7 +232,7 @@ mod model {
                     ::rustprisma::ValueKind::Int,
                     data.into_fields(),
                     relations.into_relation_writes(),
-                    |record| ::rustprisma::IntoValue::into_value(record.id.clone()),
+                    |record| ::rustprisma::IntoValue::into_value(record.id),
                 )
                 .await
         }
@@ -333,10 +333,7 @@ mod model {
                     })
                     .collect::<Vec<_>>();
                 if self.include_posts {
-                    let keys = records
-                        .iter()
-                        .map(|record| record.id.clone())
-                        .collect::<Vec<_>>();
+                    let keys = records.iter().map(|record| record.id).collect::<Vec<_>>();
                     if !keys.is_empty() {
                         let related = client
                             .model::<super::super::post::Post>(
