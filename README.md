@@ -2,6 +2,8 @@
 
 RustPrisma is a schema-first Rust ORM with a Prisma-inspired DSL. The current MVP provides a PostgreSQL client, schema validation, deterministic Rust generation, and a typed async CRUD/query API.
 
+For setup and use from a separate Cargo application, see the [application usage guide](docs/usage.md).
+
 ## Requirements
 
 - Rust 1.85 or newer (Edition 2024)
@@ -10,7 +12,7 @@ RustPrisma is a schema-first Rust ORM with a Prisma-inspired DSL. The current MV
 
 ## Quick start
 
-Add the library to an application and place a schema at `prisma/schema.prisma`:
+Add the library to your application with `rust-prisma = "0.1.0"` in `Cargo.toml`, then place a schema at `prisma/schema.prisma`:
 
 ```prisma
 generator client {
@@ -30,11 +32,17 @@ model User {
 }
 ```
 
-Install and run the CLI from this workspace:
+Install the CLI from crates.io; this provides the `rustprisma` command:
 
 ```text
-cargo run -p rustprisma-cli -- validate --schema prisma/schema.prisma
-cargo run -p rustprisma-cli -- generate --schema prisma/schema.prisma
+cargo install rustprisma-cli
+```
+
+Validate the schema and generate Rust source (see the [usage guide](docs/usage.md) for dependency and setup details):
+
+```text
+rustprisma validate --schema prisma/schema.prisma
+rustprisma generate --schema prisma/schema.prisma
 ```
 
 Include the generated module in the application and use the query builder:
@@ -72,11 +80,13 @@ Pool sizing is configured with `min_connections`/`max_connections`; `connect_tim
 | Code generation and CLI | `validate` and `generate` |
 | Database | PostgreSQL only |
 | CRUD / queries | Generated single and bulk create/update/delete; find-by-primary-key, find-first/find-many/count and typed filters |
-| Relations | Schema references validated; relation loading and nested writes are not implemented |
+| Relations | Validated relations, one-hop `include`, and transactional nested `create`/`connect`/`disconnect`/`update`/`delete`; explicit join models are used for many-to-many relations |
 | MySQL / SQLite | Not implemented |
 | Migrations / introspection | Not implemented |
 
 This is not full Prisma compatibility. Unsupported syntax or database providers must fail validation rather than be silently treated as supported. Generated output is deterministic and should not be edited by hand.
+
+Relations are loaded one level at a time; explicit join models are not flattened into direct many-to-many fields. Composite primary keys and composite relation keys are not supported. See the [API reference](docs/api.md) and [schema reference](docs/schema.md) for details.
 
 ## Workspace
 
